@@ -1,31 +1,74 @@
 import React, { useState } from 'react';
-import { ShieldCheck, User, Building, ShieldAlert, Lock, Mail, Eye, EyeOff } from 'lucide-react';
+import { ShieldCheck, User, Building, ShieldAlert, Lock, Mail, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { ApiService } from '../services/api';
 
 export default function AuthPages({ onLogin }) {
   const [view, setView] = useState('login'); // 'login' | 'register' | 'forgot'
   const [role, setRole] = useState('consumer'); // 'consumer' | 'business-admin' | 'system-admin'
   
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState('consumer@example.com');
   const [name, setName] = useState('');
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState('password123');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
 
-  const handleSubmit = (e) => {
+  // Quick fill demo user credentials
+  const fillDemoUser = (selectedRole) => {
+    setRole(selectedRole);
+    if (selectedRole === 'consumer') {
+      setEmail('consumer@example.com');
+      setPassword('password123');
+    } else if (selectedRole === 'business-admin') {
+      setEmail('business@example.com');
+      setPassword('password123');
+    } else {
+      setEmail('admin@example.com');
+      setPassword('password123');
+    }
+  };
+
+  const handleLoginSubmit = async (e) => {
     e.preventDefault();
-    if (!email) {
-      setError('Please enter a valid email address.');
+    setError('');
+    if (!email || !password) {
+      setError('Please fill in both email and password.');
       return;
     }
     
-    let defaultName = name || (role === 'consumer' ? 'Rahul Sharma' : role === 'business-admin' ? 'David Miller' : 'Admin Operations');
+    setLoading(true);
+    try {
+      const res = await ApiService.login(email, password, role);
+      onLogin(res.user);
+    } catch (err) {
+      setError(err.message || 'Login failed. Please check your credentials.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    // Simulate login
-    onLogin({
-      name: defaultName,
-      email: email,
-      role: role
-    });
+  const handleRegisterSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!name || !email || !password) {
+      setError('Please fill in all required fields.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await ApiService.register({
+        full_name: name,
+        email,
+        password,
+        role
+      });
+      onLogin(res.user);
+    } catch (err) {
+      setError(err.message || 'Registration failed. Try a different email.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleForgotPassword = (e) => {
@@ -52,10 +95,10 @@ export default function AuthPages({ onLogin }) {
           <div className="absolute top-0 left-1/4 right-1/4 h-[1px] bg-gradient-to-r from-transparent via-accent/50 to-transparent"></div>
 
           {view === 'login' && (
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form onSubmit={handleLoginSubmit} className="space-y-6">
               <div className="space-y-1">
                 <h2 className="text-xl font-bold text-white">Sign In</h2>
-                <p className="text-xs text-gray-400">Access the ReviewShield analytics sandbox</p>
+                <p className="text-xs text-gray-400">Access the ReviewShield analytics portal</p>
               </div>
 
               {error && (
@@ -67,7 +110,10 @@ export default function AuthPages({ onLogin }) {
 
               {/* Role Selection */}
               <div className="space-y-2">
-                <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Select Platform Role</span>
+                <div className="flex justify-between items-center">
+                  <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Select Platform Role</span>
+                  <span className="text-[10px] text-accent font-semibold">Click to quick-fill demo</span>
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   {[
                     { id: 'consumer', label: 'Consumer', icon: User },
@@ -80,7 +126,7 @@ export default function AuthPages({ onLogin }) {
                       <button
                         key={r.id}
                         type="button"
-                        onClick={() => setRole(r.id)}
+                        onClick={() => fillDemoUser(r.id)}
                         className={`flex flex-col items-center gap-1.5 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
                           isSel 
                             ? "bg-primary/10 border-primary text-white" 
@@ -145,16 +191,18 @@ export default function AuthPages({ onLogin }) {
 
               <button
                 type="submit"
-                className="w-full py-3 bg-gradient-to-r from-primary to-accent hover:opacity-95 text-white font-bold rounded-xl shadow-lg shadow-primary/20 text-sm transition-all"
+                disabled={loading}
+                className="w-full py-3 bg-gradient-to-r from-primary to-accent hover:opacity-95 text-white font-bold rounded-xl shadow-lg shadow-primary/20 text-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50"
               >
-                Sign In
+                {loading ? <Loader2 size={18} className="animate-spin" /> : null}
+                <span>{loading ? 'Authenticating...' : 'Sign In'}</span>
               </button>
 
               <div className="text-center text-xs text-gray-400 mt-4">
                 Don't have an account?{' '}
                 <button 
                   type="button"
-                  onClick={() => setView('register')} 
+                  onClick={() => { setError(''); setView('register'); }} 
                   className="text-primary-light font-bold hover:underline"
                 >
                   Register
@@ -164,11 +212,18 @@ export default function AuthPages({ onLogin }) {
           )}
 
           {view === 'register' && (
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form onSubmit={handleRegisterSubmit} className="space-y-6">
               <div className="space-y-1">
                 <h2 className="text-xl font-bold text-white">Register Account</h2>
                 <p className="text-xs text-gray-400">Start scanning fake review operations</p>
               </div>
+
+              {error && (
+                <div className="p-3 bg-danger/10 border border-danger/30 rounded-xl text-xs text-danger font-semibold flex items-center gap-2">
+                  <ShieldAlert size={14} />
+                  <span>{error}</span>
+                </div>
+              )}
 
               {/* Form Fields */}
               <div className="space-y-4">
@@ -201,6 +256,8 @@ export default function AuthPages({ onLogin }) {
                   <input
                     type="password"
                     required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
                     placeholder="Create a strong password"
                     className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-2.5 text-sm text-gray-300 placeholder-gray-600 focus:outline-none focus:border-primary"
                   />
@@ -229,16 +286,18 @@ export default function AuthPages({ onLogin }) {
 
               <button
                 type="submit"
-                className="w-full py-3 bg-gradient-to-r from-primary to-accent hover:opacity-95 text-white font-bold rounded-xl shadow-lg text-sm transition-all"
+                disabled={loading}
+                className="w-full py-3 bg-gradient-to-r from-primary to-accent hover:opacity-95 text-white font-bold rounded-xl shadow-lg text-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50"
               >
-                Create Account
+                {loading ? <Loader2 size={18} className="animate-spin" /> : null}
+                <span>{loading ? 'Creating account...' : 'Create Account'}</span>
               </button>
 
               <div className="text-center text-xs text-gray-400 mt-4">
                 Already have an account?{' '}
                 <button 
                   type="button"
-                  onClick={() => setView('login')} 
+                  onClick={() => { setError(''); setView('login'); }} 
                   className="text-primary-light font-bold hover:underline"
                 >
                   Sign In
@@ -277,7 +336,7 @@ export default function AuthPages({ onLogin }) {
                 Remember your password?{' '}
                 <button 
                   type="button"
-                  onClick={() => setView('login')} 
+                  onClick={() => { setError(''); setView('login'); }} 
                   className="text-primary-light font-bold hover:underline"
                 >
                   Go Back

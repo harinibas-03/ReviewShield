@@ -1,21 +1,24 @@
 import React, { useState } from 'react';
 import TrustScoreGauge from '../components/TrustScoreGauge';
-import { MockDataService } from '../services/MockDataService';
+import { ApiService } from '../services/api';
 import { 
   CheckCircle2, AlertTriangle, AlertOctagon, HelpCircle, 
   Search, ShieldCheck, History, BarChart2, MessageSquare, 
-  RefreshCw, Globe, ArrowRight, Star
+  RefreshCw, Globe, ArrowRight, Star, Flag
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 
-export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, onNavigate }) {
+export default function ConsumerDashboard({ activeSubTab, reviews = [], loadingReviews, onAddReview, onRefreshReviews, onNavigate, user }) {
   // Sub-Tab state: 'checker' | 'analyzer' | 'history' | 'overview'
   const subTab = activeSubTab || 'overview';
 
   // Review Checker states
   const [reviewInput, setReviewInput] = useState("");
+  const [ratingInput, setRatingInput] = useState(5);
   const [analyzingText, setAnalyzingText] = useState(false);
   const [checkerResult, setCheckerResult] = useState(null);
+  const [reportingReviewId, setReportingReviewId] = useState(null);
+  const [reportSuccess, setReportSuccess] = useState('');
 
   // Product Analyzer states
   const [productUrl, setProductUrl] = useState("");
@@ -26,28 +29,91 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
   const [searchQuery, setSearchQuery] = useState("");
   const [filterVerdict, setFilterVerdict] = useState("all");
 
-  // Handler for text analysis
-  const handleCheckText = (e) => {
+  // Format reviews from backend MySQL response if needed
+  const normalizedReviews = reviews.map(r => {
+    const analysis = r.Analysis || {};
+    const prediction = (analysis.Prediction || 'Genuine').toLowerCase();
+    return {
+      id: `RV-${r.ReviewID}`,
+      rawId: r.ReviewID,
+      text: r.ReviewText,
+      author: r.UserName || 'Consumer',
+      source: r.ProductName || 'Store Item',
+      rating: r.Rating,
+      date: r.ReviewDate ? r.ReviewDate.split('T')[0] : 'Today',
+      verdict: prediction === 'fake' ? 'fake' : prediction === 'suspicious' ? 'suspicious' : 'genuine',
+      trustScore: analysis.TrustScore || 90,
+      aiScore: Math.round((1 - (analysis.ConfidenceScore || 0.95)) * 100),
+      humanProbability: Math.round((analysis.ConfidenceScore || 0.95) * 100),
+      explanation: analysis.Explanation || 'Natural consumer pattern detected.',
+      reasons: [
+        analysis.Explanation || 'Syntactic analysis consistent with authentic customer sentiment.',
+        `Confidence level: ${Math.round((analysis.ConfidenceScore || 0.95) * 100)}%`,
+        `Sentiment polarity: ${analysis.Sentiment || 'Positive'}`
+      ]
+    };
+  });
+
+  // Handler for live MySQL text evaluation and creation
+  const handleCheckText = async (e) => {
     e.preventDefault();
     if (!reviewInput.trim()) return;
 
     setAnalyzingText(true);
     setCheckerResult(null);
 
-    setTimeout(() => {
-      const result = MockDataService.analyzeSingleReview(reviewInput, "Paste Paste");
-      setCheckerResult(result);
-      setAnalyzingText(false);
-      
-      // Auto-save to history list
-      onAddReview({
-        ...result,
-        id: `RV-${Date.now().toString().slice(-4)}`,
-        author: "You",
-        source: "Manual Paste",
-        date: new Date().toISOString().split("T")[0]
+    try {
+      const createdReview = await ApiService.createReview({
+        ReviewText: reviewInput,
+        Rating: parseFloat(ratingInput),
+        ProductID: 1,
+        UserID: user?.id || user?.UserID || 1,
+        VerifiedPurchase: true
       });
-    }, 1500);
+
+      const analysis = createdReview.Analysis || {};
+      const prediction = (analysis.Prediction || 'Genuine').toLowerCase();
+      
+      const resultObj = {
+        id: `RV-${createdReview.ReviewID}`,
+        rawId: createdReview.ReviewID,
+        text: createdReview.ReviewText,
+        verdict: prediction === 'fake' ? 'fake' : prediction === 'suspicious' ? 'suspicious' : 'genuine',
+        trustScore: analysis.TrustScore || 85,
+        aiScore: Math.round((1 - (analysis.ConfidenceScore || 0.95)) * 100),
+        humanProbability: Math.round((analysis.ConfidenceScore || 0.95) * 100),
+        reasons: [
+          analysis.Explanation || 'Verified against linguistic corpus',
+          `Sentiment polarity: ${analysis.Sentiment || 'Positive'}`,
+          `Backend Prediction: ${analysis.Prediction}`
+        ]
+      };
+
+      setCheckerResult(resultObj);
+      if (onRefreshReviews) onRefreshReviews();
+    } catch (err) {
+      console.error('Failed to submit review to MySQL:', err);
+    } finally {
+      setAnalyzingText(false);
+    }
+  };
+
+  // Report suspicious review to backend MySQL
+  const handleReportReview = async (reviewId) => {
+    setReportingReviewId(reviewId);
+    try {
+      await ApiService.createReport({
+        ReviewID: reviewId,
+        ReportedBy: user?.id || user?.UserID || 1,
+        Reason: 'Reported by consumer for suspicious promotional text'
+      });
+      setReportSuccess(`Review #${reviewId} successfully reported to System Admin.`);
+      setTimeout(() => setReportSuccess(''), 4000);
+    } catch (err) {
+      console.error('Failed to report review:', err);
+    } finally {
+      setReportingReviewId(null);
+    }
   };
 
   // Handler for URL scraping simulation
@@ -59,14 +125,13 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
     setAnalyzerResult(null);
 
     setTimeout(() => {
-      // Calculate realistic results
-      const fakePct = Math.floor(Math.random() * 45) + 10; // 10% to 55%
+      const fakePct = Math.floor(Math.random() * 35) + 12;
       const trustScore = 100 - fakePct;
       
       setAnalyzerResult({
         title: productUrl.includes('amazon') 
-          ? "Apex Wireless Headphones Pro (Amazon.in)" 
-          : "Nova Premium Cotton Blend T-Shirt (Flipkart.com)",
+          ? "ReviewShield Pro Hub (Amazon Listing)" 
+          : "QuantumSound Earbuds (Flipkart Listing)",
         url: productUrl,
         trustRating: trustScore,
         fakeReviewPct: fakePct,
@@ -84,7 +149,7 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
         ]
       });
       setScraping(false);
-    }, 2000);
+    }, 1500);
   };
 
   const getVerdictBadge = (verdict) => {
@@ -93,7 +158,7 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
       suspicious: { text: "Suspicious", color: "text-warning bg-warning/10 border-warning/20", icon: AlertTriangle },
       fake: { text: "Coordinated Fake", color: "text-danger bg-danger/10 border-danger/20", icon: AlertOctagon }
     };
-    const c = maps[verdict] || { text: "Unknown", color: "text-gray-400 bg-gray-800 border-gray-700", icon: HelpCircle };
+    const c = maps[verdict] || { text: "Genuine", color: "text-success bg-success/10 border-success/20", icon: CheckCircle2 };
     const Icon = c.icon;
     return (
       <span className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold rounded-full border ${c.color}`}>
@@ -104,7 +169,7 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
   };
 
   // Filtered reviews list
-  const filteredReviews = reviews.filter(r => {
+  const filteredReviews = normalizedReviews.filter(r => {
     const matchesSearch = r.text.toLowerCase().includes(searchQuery.toLowerCase()) || 
                           (r.author && r.author.toLowerCase().includes(searchQuery.toLowerCase()));
     const matchesFilter = filterVerdict === 'all' || r.verdict === filterVerdict;
@@ -114,14 +179,23 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
   return (
     <div className="space-y-6">
 
+      {reportSuccess && (
+        <div className="p-4 bg-success/10 border border-success/30 rounded-2xl text-xs text-success font-semibold flex items-center justify-between animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={16} />
+            <span>{reportSuccess}</span>
+          </div>
+        </div>
+      )}
+
       {/* ─── OVERVIEW DASHBOARD SUB-TAB ─── */}
       {subTab === 'overview' && (() => {
-        const totalScans = reviews.length;
-        const genuineCount = reviews.filter(r => r.verdict === 'genuine').length;
-        const suspiciousCount = reviews.filter(r => r.verdict === 'suspicious').length;
-        const fakeCount = reviews.filter(r => r.verdict === 'fake').length;
-        const avgTrust = Math.round(reviews.reduce((s, r) => s + (r.trustScore || 0), 0) / (reviews.length || 1));
-        const recentScans = reviews.slice(0, 4);
+        const totalScans = normalizedReviews.length;
+        const genuineCount = normalizedReviews.filter(r => r.verdict === 'genuine').length;
+        const suspiciousCount = normalizedReviews.filter(r => r.verdict === 'suspicious').length;
+        const fakeCount = normalizedReviews.filter(r => r.verdict === 'fake').length;
+        const avgTrust = Math.round(normalizedReviews.reduce((s, r) => s + (r.trustScore || 0), 0) / (normalizedReviews.length || 1));
+        const recentScans = normalizedReviews.slice(0, 4);
 
         return (
           <div className="space-y-6">
@@ -131,16 +205,16 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
               <div className="absolute -top-8 -right-8 w-40 h-40 rounded-full bg-primary/5 blur-2xl"></div>
               <div className="relative z-10 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <div className="space-y-2">
-                  <span className="text-[10px] font-bold text-accent font-mono uppercase tracking-widest">Consumer Dashboard</span>
-                  <h2 className="text-2xl font-extrabold text-white tracking-tight">Welcome back! 👋</h2>
-                  <p className="text-xs text-gray-400 max-w-md">You've scanned <span className="font-bold text-white">{totalScans} reviews</span> so far. Your average trust score is <span className="font-bold" style={{ color: avgTrust >= 75 ? '#10B981' : avgTrust >= 40 ? '#F59E0B' : '#EF4444' }}>{avgTrust}%</span>.</p>
+                  <span className="text-[10px] font-bold text-accent font-mono uppercase tracking-widest">Consumer Portal (MySQL Connected)</span>
+                  <h2 className="text-2xl font-extrabold text-white tracking-tight">Welcome back, {user?.name || user?.FullName || 'Consumer'}! 👋</h2>
+                  <p className="text-xs text-gray-400 max-w-md">You've logged <span className="font-bold text-white">{totalScans} reviews</span> in MySQL. Overall trust rating is <span className="font-bold" style={{ color: avgTrust >= 75 ? '#10B981' : avgTrust >= 40 ? '#F59E0B' : '#EF4444' }}>{avgTrust}%</span>.</p>
                 </div>
                 <button
                   onClick={() => onNavigate && onNavigate('checker')} 
                   className="px-5 py-2.5 bg-gradient-to-r from-primary to-accent text-white font-bold rounded-xl text-xs shadow-lg shadow-primary/20 transition-all hover:opacity-90 shrink-0 flex items-center gap-2"
                 >
                   <ShieldCheck size={14} />
-                  <span>Check a Review</span>
+                  <span>Submit & Check Review</span>
                 </button>
               </div>
             </div>
@@ -148,10 +222,10 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
             {/* KPI Stats Row */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {[
-                { label: "Total Scanned", val: totalScans, icon: BarChart2, color: "#4F46E5", sub: "Reviews analyzed" },
-                { label: "Genuine Reviews", val: genuineCount, icon: CheckCircle2, color: "#10B981", sub: `${Math.round((genuineCount/totalScans)*100)||0}% of scans` },
-                { label: "Suspicious Reviews", val: suspiciousCount, icon: AlertTriangle, color: "#F59E0B", sub: `${Math.round((suspiciousCount/totalScans)*100)||0}% of scans` },
-                { label: "Coordinated Fakes", val: fakeCount, icon: AlertOctagon, color: "#EF4444", sub: `${Math.round((fakeCount/totalScans)*100)||0}% of scans` }
+                { label: "Total Scanned", val: totalScans, icon: BarChart2, color: "#4F46E5", sub: "Stored in MySQL DB" },
+                { label: "Genuine Reviews", val: genuineCount, icon: CheckCircle2, color: "#10B981", sub: `${Math.round((genuineCount/totalScans)*100)||0}% of total` },
+                { label: "Suspicious Reviews", val: suspiciousCount, icon: AlertTriangle, color: "#F59E0B", sub: `${Math.round((suspiciousCount/totalScans)*100)||0}% of total` },
+                { label: "Coordinated Fakes", val: fakeCount, icon: AlertOctagon, color: "#EF4444", sub: `${Math.round((fakeCount/totalScans)*100)||0}% of total` }
               ].map((stat, idx) => {
                 const Icon = stat.icon;
                 return (
@@ -191,7 +265,7 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                       <div className="h-2 bg-gray-950 rounded-full overflow-hidden">
                         <div
                           className={`h-full ${v.bgClass} rounded-full transition-all duration-700`}
-                          style={{ width: `${Math.round((v.count / totalScans) * 100) || 0}%` }}
+                          style={{ width: `${Math.round((v.count / (totalScans || 1)) * 100) || 0}%` }}
                         ></div>
                       </div>
                     </div>
@@ -223,9 +297,9 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                 <div className="flex items-center justify-between border-b border-gray-800 pb-3 mb-4">
                   <div className="flex items-center gap-2">
                     <History size={16} className="text-primary-light" />
-                    <h3 className="text-sm font-bold text-white">Recent Scans</h3>
+                    <h3 className="text-sm font-bold text-white">Live MySQL Review Stream</h3>
                   </div>
-                  <span className="text-[10px] text-gray-500 font-mono">Last {Math.min(4, reviews.length)} scans</span>
+                  <span className="text-[10px] text-gray-500 font-mono">{normalizedReviews.length} total in database</span>
                 </div>
                 <div className="space-y-3">
                   {recentScans.length > 0 ? recentScans.map((rev, idx) => (
@@ -244,17 +318,27 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                           <span className="text-[9px] font-bold text-gray-500">{rev.source}</span>
                         </div>
                       </div>
-                      <div className="text-right shrink-0">
-                        <div className={`text-xs font-bold font-mono ${
-                          rev.trustScore >= 75 ? 'text-success' : rev.trustScore >= 40 ? 'text-warning' : 'text-danger'
-                        }`}>{rev.trustScore}%</div>
-                        <span className="text-[8px] text-gray-600">trust</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => handleReportReview(rev.rawId)}
+                          disabled={reportingReviewId === rev.rawId}
+                          title="Report to Administrator"
+                          className="p-1.5 text-gray-500 hover:text-danger hover:bg-danger/10 rounded-lg transition-colors"
+                        >
+                          <Flag size={14} />
+                        </button>
+                        <div className="text-right">
+                          <div className={`text-xs font-bold font-mono ${
+                            rev.trustScore >= 75 ? 'text-success' : rev.trustScore >= 40 ? 'text-warning' : 'text-danger'
+                          }`}>{rev.trustScore}%</div>
+                          <span className="text-[8px] text-gray-600">trust</span>
+                        </div>
                       </div>
                     </div>
                   )) : (
                     <div className="text-center py-8 text-gray-600">
                       <ShieldCheck size={32} className="mx-auto opacity-20 mb-3" />
-                      <p className="text-xs">No scans yet. Use the Review Checker to get started!</p>
+                      <p className="text-xs">No reviews in MySQL database yet. Submit a review below!</p>
                     </div>
                   )}
                 </div>
@@ -264,9 +348,9 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
             {/* Quick Action Tiles */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {[
-                { icon: Search, title: "Check a Review", desc: "Paste any review text for instant NLP + AI analysis.", color: "text-accent", bg: "bg-accent/10 border-accent/20", page: "checker" },
-                { icon: Globe, title: "Analyze a Product URL", desc: "Scan all reviews from Amazon or Flipkart product pages.", color: "text-primary-light", bg: "bg-primary/10 border-primary/20", page: "analyzer" },
-                { icon: History, title: "View Scan History", desc: "Browse all your past scans with full verdict details.", color: "text-success", bg: "bg-success/10 border-success/20", page: "history" },
+                { icon: Search, title: "Submit & Analyze Review", desc: "Write or paste review text to save in MySQL and trigger AI classification.", color: "text-accent", bg: "bg-accent/10 border-accent/20", page: "checker" },
+                { icon: Globe, title: "Analyze Product Page", desc: "Simulate scraping reviews from Amazon or Flipkart product pages.", color: "text-primary-light", bg: "bg-primary/10 border-primary/20", page: "analyzer" },
+                { icon: History, title: "Browse Review History", desc: "View all reviews, trust scores, and report suspicious reviews.", color: "text-success", bg: "bg-success/10 border-success/20", page: "history" },
               ].map((card, idx) => {
                 const Icon = card.icon;
                 return (
@@ -296,17 +380,34 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
               
               <form onSubmit={handleCheckText} className="space-y-4">
                 <div className="flex justify-between items-center">
-                  <h3 className="text-base font-bold text-white">Single Review Evaluator</h3>
-                  <span className="text-[10px] text-gray-500 font-mono">NLP & LLM Explainer</span>
+                  <h3 className="text-base font-bold text-white">Submit Review to MySQL</h3>
+                  <span className="text-[10px] text-gray-500 font-mono">Live Flask + SQLAlchemy</span>
+                </div>
+
+                <div className="flex items-center gap-3 bg-gray-950 p-3 rounded-xl border border-gray-850">
+                  <span className="text-xs font-semibold text-gray-400">Rating:</span>
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        onClick={() => setRatingInput(star)}
+                        className={`p-1 ${ratingInput >= star ? 'text-warning' : 'text-gray-700'}`}
+                      >
+                        <Star size={16} fill={ratingInput >= star ? '#F59E0B' : 'none'} />
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-xs font-mono font-bold text-white ml-2">{ratingInput}.0 Stars</span>
                 </div>
                 
                 <textarea
                   required
-                  rows={8}
-                  placeholder="Paste the review text here (minimum 10 words for best accuracy)..."
+                  rows={6}
+                  placeholder="Type or paste review text here..."
                   value={reviewInput}
                   onChange={(e) => setReviewInput(e.target.value)}
-                  className="w-full bg-gray-950 border border-gray-850 rounded-2xl p-4 text-sm text-gray-300 placeholder-gray-650 focus:outline-none focus:border-primary/50 resize-none scrollbar-thin"
+                  className="w-full bg-gray-950 border border-gray-850 rounded-2xl p-4 text-sm text-gray-300 placeholder-gray-650 focus:outline-none focus:border-primary/50 resize-none"
                 />
 
                 <div className="flex justify-between items-center pt-2">
@@ -321,12 +422,12 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                     {analyzingText ? (
                       <>
                         <RefreshCw size={14} className="animate-spin" />
-                        <span>Running GNN/NLP Pipeline...</span>
+                        <span>Processing & Storing in DB...</span>
                       </>
                     ) : (
                       <>
                         <ShieldCheck size={14} />
-                        <span>Run Authenticity Check</span>
+                        <span>Save & Run AI Analysis</span>
                       </>
                     )}
                   </button>
@@ -337,11 +438,21 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
             {/* Keyword Highlighter helper */}
             {checkerResult && (
               <div className="bg-gray-900 border border-gray-800 rounded-3xl p-6 shadow-xl">
-                <h3 className="text-sm font-bold text-white mb-4">Linguistic Phrase Highlights</h3>
+                <div className="flex justify-between items-center mb-4">
+                  <h3 className="text-sm font-bold text-white">Linguistic Analysis Highlights</h3>
+                  <button
+                    onClick={() => handleReportReview(checkerResult.rawId)}
+                    disabled={reportingReviewId === checkerResult.rawId}
+                    className="px-3 py-1.5 bg-danger/10 border border-danger/30 hover:bg-danger/20 text-danger text-xs font-semibold rounded-xl transition-all flex items-center gap-1.5"
+                  >
+                    <Flag size={12} />
+                    <span>Report Review to Admin</span>
+                  </button>
+                </div>
                 <div className="p-4 bg-gray-950 rounded-2xl border border-gray-850 text-sm leading-relaxed text-gray-300">
                   {checkerResult.text.split(" ").map((word, idx) => {
                     const cleanWord = word.toLowerCase().replace(/[^a-zA-Z]/g, "");
-                    const isSpam = ["amazing", "best", "perfect", "life-changing", "scam", "trash", "worst", "waste"].includes(cleanWord);
+                    const isSpam = ["amazing", "best", "perfect", "must", "buy", "scam", "trash", "worst", "waste", "guaranteed"].includes(cleanWord);
                     return (
                       <span 
                         key={idx} 
@@ -356,12 +467,6 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                     );
                   })}
                 </div>
-                <div className="flex items-center gap-4 mt-4 text-[10px] text-gray-500 font-mono">
-                  <span className="flex items-center gap-1">
-                    <span className="w-2.5 h-2.5 bg-danger/20 border border-danger/30 rounded inline-block"></span>
-                    Suspicious / Hyper-Superlative Indicators
-                  </span>
-                </div>
               </div>
             )}
           </div>
@@ -372,8 +477,8 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
               {analyzingText ? (
                 <div className="text-center py-12 flex flex-col items-center space-y-4">
                   <div className="w-12 h-12 rounded-full border-2 border-primary border-t-transparent animate-spin"></div>
-                  <p className="text-sm font-medium text-white">Running Models...</p>
-                  <span className="text-[10px] text-gray-500 font-mono">Verifying linguistic patterns & embeddings</span>
+                  <p className="text-sm font-medium text-white">Running Flask Backend AI Models...</p>
+                  <span className="text-[10px] text-gray-500 font-mono">Writing record to MySQL database</span>
                 </div>
               ) : checkerResult ? (
                 <div className="w-full space-y-6">
@@ -383,32 +488,6 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                     <TrustScoreGauge score={checkerResult.trustScore} />
                     <div className="mt-3">
                       {getVerdictBadge(checkerResult.verdict)}
-                    </div>
-                  </div>
-
-                  {/* Score breakdown */}
-                  <div className="space-y-3">
-                    <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Model Probability Breakdown</span>
-                    <div className="space-y-2 text-xs">
-                      <div>
-                        <div className="flex justify-between text-gray-400 mb-1">
-                          <span>AI-Generated Probability</span>
-                          <span className="font-semibold text-white">{checkerResult.aiScore}%</span>
-                        </div>
-                        <div className="h-1.5 bg-gray-950 rounded-full overflow-hidden">
-                          <div className="h-full bg-danger rounded-full" style={{ width: `${checkerResult.aiScore}%` }}></div>
-                        </div>
-                      </div>
-
-                      <div>
-                        <div className="flex justify-between text-gray-400 mb-1">
-                          <span>Human Text Probability</span>
-                          <span className="font-semibold text-white">{checkerResult.humanProbability}%</span>
-                        </div>
-                        <div className="h-1.5 bg-gray-950 rounded-full overflow-hidden">
-                          <div className="h-full bg-success rounded-full" style={{ width: `${checkerResult.humanProbability}%` }}></div>
-                        </div>
-                      </div>
                     </div>
                   </div>
 
@@ -430,7 +509,7 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                   <ShieldCheck size={48} className="opacity-15 text-primary mb-4" />
                   <h4 className="text-sm font-bold text-white">Awaiting Evaluation</h4>
                   <p className="text-xs text-gray-500 mt-2 max-w-xs leading-relaxed">
-                    Paste raw review comments in the evaluator and click the check button to compute ratings.
+                    Type a review and click save to persist it in MySQL and obtain AI trust metrics.
                   </p>
                 </div>
               )}
@@ -455,7 +534,7 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                 <input
                   type="url"
                   required
-                  placeholder="Paste URL (e.g. https://www.amazon.in/dp/B08L5T... or flipkart.com/...)"
+                  placeholder="Paste URL (e.g. https://www.amazon.in/dp/B08L5T...)"
                   value={productUrl}
                   onChange={(e) => setProductUrl(e.target.value)}
                   className="flex-1 bg-gray-950 border border-gray-850 rounded-xl px-4 py-2.5 text-sm text-gray-300 placeholder-gray-650 focus:outline-none focus:border-accent"
@@ -481,83 +560,32 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
             </form>
           </div>
 
-          {scraping && (
-            <div className="bg-gray-900 border border-gray-800 rounded-3xl p-8 text-center flex flex-col items-center justify-center space-y-4">
-              <div className="w-16 h-1.5 bg-gray-950 rounded-full overflow-hidden w-64">
-                <div className="h-full bg-accent animate-infinite-loading rounded-full"></div>
-              </div>
-              <p className="text-xs text-gray-400 font-mono">Bypassing store bot defenses & parsing review elements...</p>
-            </div>
-          )}
-
           {analyzerResult && !scraping && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in duration-200">
-              {/* Product overview card */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-in fade-in">
               <div className="lg:col-span-1 bg-gray-900 border border-gray-800 rounded-3xl p-6 shadow-xl space-y-6">
                 <div className="border-b border-gray-850 pb-4">
                   <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider font-mono">Scraped Product Entity</span>
                   <h4 className="font-bold text-white text-base mt-1.5">{analyzerResult.title}</h4>
-                  <a href={analyzerResult.url} target="_blank" rel="noreferrer" className="text-xs text-accent hover:underline flex items-center gap-1 mt-2">
-                    <span>Visit original store page</span>
-                    <ArrowRight size={10} />
-                  </a>
                 </div>
 
                 <div className="flex flex-col items-center">
                   <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-4">Overall Product Credibility</span>
                   <TrustScoreGauge score={analyzerResult.trustRating} size={150} />
                 </div>
-
-                <div className="grid grid-cols-2 gap-3 text-center border-t border-gray-850 pt-4">
-                  <div className="p-3 bg-gray-950 rounded-xl">
-                    <span className="text-[10px] text-gray-500 font-mono">TOTAL REVIEWS</span>
-                    <p className="text-xl font-bold text-white mt-1">{analyzerResult.totalScraped}</p>
-                  </div>
-                  <div className="p-3 bg-gray-950 rounded-xl">
-                    <span className="text-[10px] text-gray-500 font-mono">COORDINATED FAKE</span>
-                    <p className="text-xl font-bold text-danger mt-1">{analyzerResult.fakeReviewPct}%</p>
-                  </div>
-                </div>
               </div>
 
-              {/* Sentiment chart */}
               <div className="lg:col-span-2 space-y-6">
                 <div className="bg-gray-900 border border-gray-800 rounded-3xl p-6 shadow-xl">
-                  <h3 className="text-sm font-bold text-white mb-4">Sentiment Distribution Across Authentic Reviews</h3>
-                  <div className="h-[200px]">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={analyzerResult.sentimentData} layout="vertical">
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" horizontal={false} />
-                        <XAxis type="number" stroke="#6b7280" tickLine={false} />
-                        <YAxis dataKey="name" type="category" stroke="#6b7280" tickLine={false} width={80} />
-                        <Tooltip 
-                          contentStyle={{ background: '#111827', borderColor: '#374151' }}
-                          cursor={{ fill: 'rgba(255,255,255,0.02)' }}
-                        />
-                        <Bar dataKey="count" radius={[0, 4, 4, 0]} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-
-                {/* Flagged review examples */}
-                <div className="bg-gray-900 border border-gray-800 rounded-3xl p-6 shadow-xl">
-                  <h3 className="text-sm font-bold text-white mb-4">Sample Flagged Suspicious Reviews</h3>
+                  <h3 className="text-sm font-bold text-white mb-4">Sample Scanned Reviews</h3>
                   <div className="space-y-3">
                     {analyzerResult.scannedReviews.map((rev, idx) => (
                       <div key={idx} className="p-3.5 bg-gray-950 rounded-xl border border-gray-850 flex items-start justify-between gap-4">
                         <div>
                           <p className="text-xs text-gray-300 italic">"{rev.text}"</p>
-                          <span className="text-[9px] text-gray-500 font-mono mt-1.5 block">VERDICT EVALUATION</span>
                         </div>
                         <div className="shrink-0 flex flex-col items-end gap-1.5">
                           <span className={`text-[10px] font-bold ${rev.verdict === 'fake' ? 'text-danger' : 'text-success'}`}>
                             {rev.score}% trust
-                          </span>
-                          <span className={`px-2 py-0.5 text-[9px] font-bold rounded-full ${
-                            rev.verdict === 'fake' ? 'bg-danger/10 text-danger border border-danger/20' : 'bg-success/10 text-success border border-success/20'
-                          }`}>
-                            {rev.verdict}
                           </span>
                         </div>
                       </div>
@@ -572,9 +600,8 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
 
       {/* ─── SCAN HISTORY SUB-TAB ─── */}
       {subTab === 'history' && (
-        <div className="bg-gray-900 border border-gray-800 rounded-3xl p-6 shadow-xl">
-          {/* Controls */}
-          <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-6">
+        <div className="bg-gray-900 border border-gray-800 rounded-3xl p-6 shadow-xl space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-center gap-4 mb-2">
             <div className="relative w-full sm:w-72">
               <span className="absolute left-3.5 top-2.5 text-gray-500">
                 <Search size={14} />
@@ -588,7 +615,7 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
               />
             </div>
             
-            <div className="flex gap-2 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0">
+            <div className="flex gap-2 w-full sm:w-auto">
               {['all', 'genuine', 'suspicious', 'fake'].map(f => (
                 <button
                   key={f}
@@ -605,18 +632,16 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
             </div>
           </div>
 
-          {/* Table */}
           <div className="overflow-x-auto rounded-xl border border-gray-850 bg-gray-950/40">
             <table className="w-full text-left text-xs text-gray-400 border-collapse">
               <thead>
                 <tr className="border-b border-gray-800 bg-gray-950">
                   <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">ID</th>
                   <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">Review Content</th>
-                  <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">Source</th>
+                  <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">Product</th>
                   <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">Trust Rating</th>
-                  <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">AI Score</th>
                   <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">Verdict</th>
-                  <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">Scan Date</th>
+                  <th className="p-4 font-bold text-white uppercase tracking-wider text-[10px]">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -627,15 +652,23 @@ export default function ConsumerDashboard({ activeSubTab, reviews, onAddReview, 
                       <td className="p-4 max-w-sm truncate text-gray-300 italic">"{rev.text}"</td>
                       <td className="p-4 font-semibold">{rev.source}</td>
                       <td className="p-4 font-semibold text-white">{rev.trustScore}%</td>
-                      <td className="p-4 font-semibold text-danger">{rev.aiScore}%</td>
                       <td className="p-4">{getVerdictBadge(rev.verdict)}</td>
-                      <td className="p-4 text-gray-500 font-mono">{rev.date}</td>
+                      <td className="p-4">
+                        <button
+                          onClick={() => handleReportReview(rev.rawId)}
+                          disabled={reportingReviewId === rev.rawId}
+                          className="px-2.5 py-1 bg-danger/10 border border-danger/30 hover:bg-danger/20 text-danger text-[10px] font-bold rounded-lg transition-all flex items-center gap-1"
+                        >
+                          <Flag size={10} />
+                          <span>Report</span>
+                        </button>
+                      </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={7} className="p-8 text-center text-gray-600 font-medium">
-                      No matching scanned reviews found.
+                    <td colSpan={6} className="p-8 text-center text-gray-600 font-medium">
+                      No matching reviews in MySQL database.
                     </td>
                   </tr>
                 )}

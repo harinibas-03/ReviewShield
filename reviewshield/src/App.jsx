@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import Navbar from './components/Navbar';
 import LandingPage from './pages/LandingPage';
@@ -10,56 +10,78 @@ import NLPAnalysisPage from './pages/NLPAnalysisPage';
 import AIReviewDetection from './pages/AIReviewDetection';
 import ExplainableAIPage from './pages/ExplainableAIPage';
 import AdminDashboard from './pages/AdminDashboard';
-import { MockDataService } from './services/MockDataService';
+import { ApiService } from './services/api';
 import { Menu } from 'lucide-react';
 
 export default function App() {
-  const [currentPage, setCurrentPage] = useState('landing');
-  const [user, setUser] = useState(null); // { name, email, role }
-  const [activeRole, setActiveRole] = useState('consumer');
-  
+  // Login page is the FIRST default screen per requirement
+  const [currentPage, setCurrentPage] = useState('login');
+  const [user, setUser] = useState(() => ApiService.getStoredUser());
+  const [activeRole, setActiveRole] = useState(() => {
+    const stored = ApiService.getStoredUser();
+    return stored ? stored.Role || stored.role : 'consumer';
+  });
+
   // Mobile sidebar visibility
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Global review dataset state (pre-filled with mock reviews)
-  const [reviews, setReviews] = useState(() => MockDataService.getReviewsList(30));
+  // Global review dataset state fetched from MySQL backend
+  const [reviews, setReviews] = useState([]);
+  const [loadingReviews, setLoadingReviews] = useState(false);
 
-  // Handler to add manually evaluated review to scan history list
+  // Load reviews from MySQL API
+  const fetchReviews = async () => {
+    setLoadingReviews(true);
+    try {
+      const data = await ApiService.getReviews();
+      setReviews(data);
+    } catch (err) {
+      console.error('Failed to load reviews from MySQL:', err);
+    } finally {
+      setLoadingReviews(false);
+    }
+  };
+
+  useEffect(() => {
+    if (user) {
+      fetchReviews();
+    }
+  }, [user]);
+
+  // Handler to add new review to DB and update state
   const handleAddReview = (newReview) => {
     setReviews(prev => [newReview, ...prev]);
-  };
-
-  // Quick Demo Auto-login states
-  const handleStartDemoConsumer = () => {
-    const defaultUser = { name: "Rahul Sharma", email: "rahul@example.com", role: "consumer" };
-    setUser(defaultUser);
-    setActiveRole("consumer");
-    setCurrentPage("dashboard");
-  };
-
-  const handleStartDemoBusiness = () => {
-    const defaultUser = { name: "David Miller", email: "david@brandguard.com", role: "business-admin" };
-    setUser(defaultUser);
-    setActiveRole("business-admin");
-    setCurrentPage("business-analytics");
+    fetchReviews(); // refresh list from DB
   };
 
   const handleLogin = (loggedUser) => {
-    setUser(loggedUser);
-    setActiveRole(loggedUser.role);
-    // Route to first landing page of respective role
-    if (loggedUser.role === 'consumer') {
+    const formattedUser = {
+      id: loggedUser.UserID || loggedUser.id,
+      name: loggedUser.FullName || loggedUser.name,
+      email: loggedUser.Email || loggedUser.email,
+      role: loggedUser.Role || loggedUser.role,
+      status: loggedUser.Status || 'Active'
+    };
+    setUser(formattedUser);
+    const userRole = formattedUser.role;
+    setActiveRole(userRole);
+
+    // Redirect user to landing portal based on role
+    if (userRole === 'consumer') {
       setCurrentPage('dashboard');
-    } else if (loggedUser.role === 'business-admin') {
+    } else if (userRole === 'business-admin') {
       setCurrentPage('business-analytics');
-    } else {
+    } else if (userRole === 'system-admin' || userRole === 'admin') {
       setCurrentPage('admin-cloud');
+    } else {
+      setCurrentPage('dashboard');
     }
   };
 
   const handleLogout = () => {
+    ApiService.logout();
     setUser(null);
-    setCurrentPage('landing');
+    setCurrentPage('login'); // Return to login screen
   };
 
   const handleRoleChange = (newRole) => {
@@ -69,7 +91,7 @@ export default function App() {
     }
   };
 
-  // Check if current page is full-screen marketing/auth
+  // Check if current page is full-screen auth / marketing
   const isFullScreenPage = ['landing', 'login'].includes(currentPage);
 
   // Helper to determine active subtab indices on dashboard structures
@@ -94,19 +116,19 @@ export default function App() {
       {isFullScreenPage ? (
         // RENDER LANDING & LOGIN PAGES (FULL SCREEN)
         currentPage === 'landing' ? (
-          <LandingPage 
-            onStartDemo={handleStartDemoConsumer} 
-            onStartBusiness={handleStartDemoBusiness} 
+          <LandingPage
+            onStartDemo={() => setCurrentPage('login')}
+            onStartBusiness={() => setCurrentPage('login')}
           />
         ) : (
           <AuthPages onLogin={handleLogin} />
         )
       ) : (
-        // RENDER INNER PORTAL (SIDEBAR + TOPBAR + CONTENT CONTENT)
+        // RENDER INNER PORTAL (SIDEBAR + TOPBAR + CONTENT BODY)
         <div className="flex min-h-screen relative">
-          
+
           {/* Mobile Menu Toggle Button */}
-          <button 
+          <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             className="lg:hidden fixed bottom-6 right-6 z-50 p-3.5 bg-primary text-white rounded-full shadow-lg"
           >
@@ -117,17 +139,17 @@ export default function App() {
           <div className={`${mobileMenuOpen ? "block" : "hidden"} lg:block`}>
             {/* Backdrop for mobile */}
             {mobileMenuOpen && (
-              <div 
+              <div
                 className="fixed inset-0 bg-black/60 z-30 lg:hidden"
                 onClick={() => setMobileMenuOpen(false)}
               ></div>
             )}
-            <Sidebar 
-              currentPage={currentPage} 
+            <Sidebar
+              currentPage={currentPage}
               onNavigate={(page) => {
                 setCurrentPage(page);
-                setMobileMenuOpen(false); // Close sidebar on mobile select
-              }} 
+                setMobileMenuOpen(false);
+              }}
               user={user}
               onLogout={handleLogout}
             />
@@ -136,37 +158,42 @@ export default function App() {
           {/* Core Content Body */}
           <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
             {/* Topbar Navbar */}
-            <Navbar 
-              currentPage={currentPage} 
-              activeRole={activeRole} 
+            <Navbar
+              currentPage={currentPage}
+              activeRole={activeRole}
               onRoleChange={handleRoleChange}
               onNavigate={setCurrentPage}
             />
 
             {/* Dashboard Routing Screens */}
             <main className="p-6 flex-1 space-y-6">
-              
+
               {/* Consumer dashboards */}
               {['dashboard', 'checker', 'analyzer', 'history'].includes(currentPage) && (
-                <ConsumerDashboard 
-                  activeSubTab={getSubTabContext()} 
+                <ConsumerDashboard
+                  activeSubTab={getSubTabContext()}
                   reviews={reviews}
+                  loadingReviews={loadingReviews}
                   onAddReview={handleAddReview}
+                  onRefreshReviews={fetchReviews}
                   onNavigate={setCurrentPage}
+                  user={user}
                 />
               )}
 
               {/* Business dashboards */}
               {['business-analytics', 'bulk-upload', 'reports'].includes(currentPage) && (
-                <BusinessDashboard 
-                  activeSubTab={getSubTabContext()} 
+                <BusinessDashboard
+                  activeSubTab={getSubTabContext()}
+                  user={user}
+                  onRefresh={fetchReviews}
                 />
               )}
 
               {/* GNN Dashboards */}
               {['gnn', 'clusters'].includes(currentPage) && (
-                <GNNDashboard 
-                  activeSubTab={getSubTabContext()} 
+                <GNNDashboard
+                  activeSubTab={getSubTabContext()}
                 />
               )}
 
@@ -177,8 +204,9 @@ export default function App() {
 
               {/* Administrative dashboards */}
               {['admin-users', 'admin-datasets', 'admin-cloud'].includes(currentPage) && (
-                <AdminDashboard 
-                  activeSubTab={getSubTabContext()} 
+                <AdminDashboard
+                  activeSubTab={getSubTabContext()}
+                  user={user}
                 />
               )}
             </main>
