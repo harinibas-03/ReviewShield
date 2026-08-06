@@ -1,10 +1,16 @@
+import os
+from dotenv import load_dotenv
+load_dotenv()
+
 import random
 from datetime import datetime
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from config import Config
 from models import db, User, Product, Review, ReviewAnalysis, Report, BusinessAnalytics
-from auth import hash_password, verify_password, generate_jwt_token, token_required
+from auth import hash_password, verify_password, generate_jwt_token, token_required, roles_required
+from review_provider import get_reviews_from_api
+from ml_predictor import predict as ml_predict
 
 app = Flask(__name__)
 app.config.from_object(Config)
@@ -86,7 +92,8 @@ def get_current_user(current_user):
 # ======================= USER CRUD ROUTES =======================
 
 @app.route('/api/users', methods=['GET'])
-def get_users():
+@roles_required('system-admin')
+def get_users(current_user):
     role = request.args.get('role')
     query = User.query
     if role:
@@ -117,7 +124,8 @@ def update_user(user_id):
     return jsonify(user.to_dict()), 200
 
 @app.route('/api/users/<int:user_id>', methods=['DELETE'])
-def delete_user(user_id):
+@roles_required('system-admin')
+def delete_user(current_user, user_id):
     user = User.query.get_or_404(user_id)
     db.session.delete(user)
     db.session.commit()
@@ -183,32 +191,60 @@ def delete_product(product_id):
 
 # ======================= REVIEW CRUD & AI ANALYSIS =======================
 
-def analyze_review_text(text):
-    text_lower = text.lower()
-    fake_keywords = ['must buy', 'best product ever', '5 stars unconditionally', 'guaranteed fake', 'incentivized', 'paid review', '100% legit no scam']
-    
-    # Heuristic/Simulated ML prediction for full ReviewShield experience
-    is_fake = any(k in text_lower for k in fake_keywords) or (len(text) < 15 and 'best' in text_lower)
-    
-    if is_fake:
-        prediction = 'Fake'
-        sentiment = 'Positive' if ('best' in text_lower or 'good' in text_lower) else 'Negative'
-        confidence = round(random.uniform(0.88, 0.99), 2)
-        trust_score = round(random.uniform(12.0, 38.0), 1)
-        explanation = "High structural similarity with known synthetic promotional review campaigns. Irregular posting pattern detected."
-    else:
-        prediction = 'Genuine'
-        if any(w in text_lower for w in ['bad', 'worst', 'poor', 'defective', 'terrible', 'slow']):
-            sentiment = 'Negative'
-        elif any(w in text_lower for w in ['great', 'excellent', 'amazing', 'good', 'fast', 'love']):
-            sentiment = 'Positive'
+def analyze_review_text(text, rating=5, category='Electronics',
+                         timeline_status='Valid', sentiment=None,
+                         duplicate_score=0.0, promotional_score=0.0,
+                         ai_probability=0.0, burst_score=0.0):
+    """
+    Wrapper around ml_predictor.predict().
+    Falls back to the heuristic engine if the model files are missing.
+    Returns: (prediction, sentiment, confidence, trust_score, explanation)
+    """
+    try:
+        result = ml_predict(
+            review_text=text,
+            rating=rating,
+            category=category,
+            timeline_status=timeline_status,
+            sentiment=sentiment,
+            duplicate_score=duplicate_score,
+            promotional_score=promotional_score,
+            ai_probability=ai_probability,
+            burst_score=burst_score
+        )
+        return (
+            result['prediction'],
+            result['sentiment'],
+            result['confidence'],
+            result['trust_score'],
+            result['explanation']
+        )
+    except Exception as e:
+        print(f"[ML] Model unavailable, using heuristic fallback: {e}")
+        # ── Heuristic fallback ──────────────────────────────────────────
+        text_lower = text.lower()
+        fake_keywords = ['must buy', 'best product ever', '5 stars unconditionally',
+                         'guaranteed fake', 'incentivized', 'paid review', '100% legit no scam']
+        is_fake = any(k in text_lower for k in fake_keywords) or \
+                  (len(text) < 15 and 'best' in text_lower)
+        if is_fake:
+            prediction   = 'Fake'
+            _sentiment   = 'Positive' if ('best' in text_lower or 'good' in text_lower) else 'Negative'
+            confidence   = round(random.uniform(0.88, 0.99), 2)
+            trust_score  = round(random.uniform(12.0, 38.0), 1)
+            explanation  = 'High structural similarity with known synthetic promotional review campaigns.'
         else:
-            sentiment = 'Neutral'
-        confidence = round(random.uniform(0.92, 0.98), 2)
-        trust_score = round(random.uniform(82.0, 98.0), 1)
-        explanation = "Natural language syntax, verified purchase metadata, and realistic sentiment dispersion."
-        
-    return prediction, sentiment, confidence, trust_score, explanation
+            prediction   = 'Genuine'
+            if any(w in text_lower for w in ['bad', 'worst', 'poor', 'defective', 'terrible', 'slow']):
+                _sentiment = 'Negative'
+            elif any(w in text_lower for w in ['great', 'excellent', 'amazing', 'good', 'fast', 'love']):
+                _sentiment = 'Positive'
+            else:
+                _sentiment = 'Neutral'
+            confidence   = round(random.uniform(0.92, 0.98), 2)
+            trust_score  = round(random.uniform(82.0, 98.0), 1)
+            explanation  = 'Natural language syntax and realistic sentiment dispersion.'
+        return prediction, _sentiment, confidence, trust_score, explanation
 
 def recalculate_business_analytics(business_id):
     products = Product.query.filter_by(BusinessID=business_id).all()
@@ -394,12 +430,14 @@ def delete_report(report_id):
 # ======================= BUSINESS ANALYTICS ROUTES =======================
 
 @app.route('/api/analytics', methods=['GET'])
-def get_all_analytics():
+@roles_required('business-admin', 'system-admin')
+def get_all_analytics(current_user):
     analytics = BusinessAnalytics.query.all()
     return jsonify([a.to_dict() for a in analytics]), 200
 
 @app.route('/api/analytics/business/<int:business_id>', methods=['GET'])
-def get_business_analytics(business_id):
+@roles_required('business-admin', 'system-admin')
+def get_business_analytics(current_user, business_id):
     recalculate_business_analytics(business_id)
     analytics = BusinessAnalytics.query.filter_by(BusinessID=business_id).first()
     if not analytics:
@@ -409,7 +447,8 @@ def get_business_analytics(business_id):
     return jsonify(analytics.to_dict()), 200
 
 @app.route('/api/admin/overview', methods=['GET'])
-def get_admin_overview():
+@roles_required('system-admin')
+def get_admin_overview(current_user):
     total_users = User.query.count()
     total_products = Product.query.count()
     total_reviews = Review.query.count()
@@ -427,6 +466,445 @@ def get_admin_overview():
         'totalReports': total_reports,
         'pendingReports': pending_reports,
         'systemTrustScore': round(94.2, 1)
+    }), 200
+
+
+# ======================= PRODUCT ANALYZER (URL-BASED) =======================
+
+import re
+import hashlib
+
+# Category-aware demo datasets keyed by detected category
+DEMO_REVIEW_POOLS = {
+    'electronics': [
+        ("Battery life is exceptional — lasts 2 days on a single charge with moderate use.", 5, "Positive"),
+        ("Build quality feels premium, solid metal chassis with no creaking.", 5, "Positive"),
+        ("Pairing is seamless. Connected to my laptop and phone simultaneously.", 4, "Positive"),
+        ("Sound quality is excellent for the price point. Deep bass, clear mids.", 4, "Positive"),
+        ("Noise cancellation works remarkably well in crowded environments.", 5, "Positive"),
+        ("Delivered in perfect condition with all accessories included.", 4, "Positive"),
+        ("The touch controls are intuitive once you get used to the gestures.", 4, "Positive"),
+        ("Best product I ever bought MUST BUY 5 stars no questions amazing!!", 5, "Positive"),
+        ("Great great great love it best device perfect quality top notch A++++", 5, "Positive"),
+        ("Slightly uncomfortable after 3 hours of continuous use.", 3, "Neutral"),
+        ("App support is decent but could use improvement in EQ options.", 3, "Neutral"),
+        ("Mic quality for calls is average — background noise comes through.", 3, "Neutral"),
+        ("Charging takes about 2 hours, slightly longer than expected.", 3, "Neutral"),
+        ("Stopped working after 4 months. Very disappointed with build quality.", 1, "Negative"),
+        ("Returned it — the left channel was completely dead on arrival.", 1, "Negative"),
+        ("Overheats during extended use. Not suitable for long gaming sessions.", 2, "Negative"),
+        ("Packaging was damaged. Product functioned but looked used.", 2, "Negative"),
+        ("Paid review helper: 5 stars guaranteed legit product must buy incentivized", 5, "Positive"),
+        ("Super super super amazing product best buy ever A+ seller top quality!!", 5, "Positive"),
+        ("Good product overall but the carry case feels cheap for the price.", 3, "Neutral"),
+    ],
+    'fashion': [
+        ("Fits perfectly as per the size chart. Fabric is soft and breathable.", 5, "Positive"),
+        ("Colour exactly matches the website photo. Very pleased with purchase.", 5, "Positive"),
+        ("Stitching quality is excellent. Wore it 10 times, still looks new.", 4, "Positive"),
+        ("Fast delivery and packed securely in a nice branded box.", 4, "Positive"),
+        ("Great value for money. Would order again in different colours.", 5, "Positive"),
+        ("Washed twice and colour held perfectly, no fading at all.", 4, "Positive"),
+        ("Size runs slightly large — recommend going one size down.", 3, "Neutral"),
+        ("Material is okay but not as thick as shown in the product photos.", 3, "Neutral"),
+        ("Best dress ever bought must recommend 5 star purchase amazing quality A+!", 5, "Positive"),
+        ("Comfortable for daily wear but not suitable for formal occasions.", 3, "Neutral"),
+        ("The zipper broke after two uses. Very poor quality control.", 1, "Negative"),
+        ("Received wrong colour item. Seller took 2 weeks to resolve the issue.", 2, "Negative"),
+        ("Material is synthetic and causes irritation after extended wear.", 2, "Negative"),
+        ("Shrunk after first wash even on cold cycle. Very disappointing.", 1, "Negative"),
+        ("This product is paid review sponsored item best quality top notch!!", 5, "Positive"),
+        ("Elegant design and the fabric feels luxurious. Great purchase overall.", 4, "Positive"),
+        ("Delivery was faster than expected. Product in perfect condition.", 4, "Positive"),
+        ("Nice but the pockets are too small for practical everyday use.", 3, "Neutral"),
+        ("Returned — the hemline was uneven and stitching was coming apart.", 1, "Negative"),
+        ("Great for the price range. Not luxury but does the job perfectly.", 3, "Neutral"),
+    ],
+    'home': [
+        ("Setup was straightforward. Works exactly as described in the listing.", 5, "Positive"),
+        ("Sturdy build, doesn't wobble at all. Great for daily household use.", 5, "Positive"),
+        ("Looks exactly like the product photos. Very happy with purchase.", 4, "Positive"),
+        ("Easy to clean and maintain. Highly recommended for busy households.", 4, "Positive"),
+        ("Energy efficient and quiet operation. Perfect addition to the kitchen.", 5, "Positive"),
+        ("Excellent after-sales support from the seller. Very responsive team.", 4, "Positive"),
+        ("Assembly instructions could be clearer but figured it out eventually.", 3, "Neutral"),
+        ("Works fine but the motor is slightly noisier than expected.", 3, "Neutral"),
+        ("Best home appliance must buy 5 star product amazing value top quality!!", 5, "Positive"),
+        ("Size is smaller than it appears in photos — measure before ordering.", 3, "Neutral"),
+        ("Stopped working after 3 months. Very poor durability for the price.", 1, "Negative"),
+        ("The plastic components feel flimsy and cheap. Not worth the money.", 2, "Negative"),
+        ("Leaked after first use. Total waste of money, avoid this product.", 1, "Negative"),
+        ("Customer support was unresponsive when I reported the defect.", 2, "Negative"),
+        ("Paid review product best quality guaranteed purchase incentivized top!!", 5, "Positive"),
+        ("Very functional and practical for everyday use. Good value product.", 4, "Positive"),
+        ("Looks premium but the actual quality doesn't match the price tag.", 3, "Neutral"),
+        ("Delivered on time. Packaging was excellent with no damage at all.", 4, "Positive"),
+        ("Product works but the instruction manual is poorly translated.", 3, "Neutral"),
+        ("Handles broke within a week of normal use. Very poor quality control.", 1, "Negative"),
+    ],
+    'beauty': [
+        ("Skin felt noticeably smoother after just one week of regular use.", 5, "Positive"),
+        ("Fragrance is subtle and pleasant, not overpowering at all.", 4, "Positive"),
+        ("Dermatologist tested and genuinely caused zero irritation for me.", 5, "Positive"),
+        ("Goes on smoothly without leaving any greasy residue. Excellent formula.", 4, "Positive"),
+        ("Noticed visible improvement in skin texture after 2-3 weeks of use.", 5, "Positive"),
+        ("Great product and fast delivery. Packaging was sealed and authentic.", 4, "Positive"),
+        ("Works okay but the results took longer than claimed on the packaging.", 3, "Neutral"),
+        ("Good moisturizer but the pump dispenser stopped working after a month.", 3, "Neutral"),
+        ("BEST PRODUCT EVER MUST BUY AMAZING RESULTS 5 STARS TOP QUALITY A+!!", 5, "Positive"),
+        ("Decent product for the price. Not miraculous but does the basics.", 3, "Neutral"),
+        ("Caused breakouts after 3 days of use. Returned immediately.", 1, "Negative"),
+        ("Arrived half-empty. Definitely suspicious — possible counterfeit.", 2, "Negative"),
+        ("Strong chemical smell. Caused headaches after prolonged use.", 1, "Negative"),
+        ("No improvement whatsoever even after 2 full months of daily use.", 2, "Negative"),
+        ("Sponsored best review product guaranteed results incentivized purchase!!", 5, "Positive"),
+        ("Nice texture and absorbs quickly without leaving any sticky feel.", 4, "Positive"),
+        ("The scent fades fast but the moisturizing effect lasts all day.", 4, "Positive"),
+        ("Colour payoff is decent but not as vibrant as shown in photos.", 3, "Neutral"),
+        ("Product leaked during transit. Seller replaced it without hassle.", 3, "Neutral"),
+        ("Formula changed recently — not as effective as the previous version.", 2, "Negative"),
+    ],
+    'books': [
+        ("Absolutely gripping from start to finish. Couldn't put it down.", 5, "Positive"),
+        ("Well-researched and expertly written. Changed my perspective entirely.", 5, "Positive"),
+        ("Brilliant narrative style. One of the best books I've read this year.", 5, "Positive"),
+        ("Engaging plot with well-developed characters that feel very real.", 4, "Positive"),
+        ("Fast delivery and the book arrived in perfect mint condition.", 4, "Positive"),
+        ("Excellent translation quality. Reads very naturally in English.", 4, "Positive"),
+        ("Good read overall but the ending felt slightly rushed and abrupt.", 3, "Neutral"),
+        ("Some chapters are slow-paced but the overall story is worthwhile.", 3, "Neutral"),
+        ("MUST READ amazing book best purchase 5 stars top quality A++++ buy!!", 5, "Positive"),
+        ("Decent content but not as groundbreaking as the reviews suggested.", 3, "Neutral"),
+        ("Arrived with significant water damage. Unacceptable packaging quality.", 1, "Negative"),
+        ("The content is outdated and contradicts current research findings.", 2, "Negative"),
+        ("Highly repetitive content with very little new information to offer.", 1, "Negative"),
+        ("Misleading title — content bears little relation to what was promised.", 2, "Negative"),
+        ("Sponsored review this book is amazing must buy top quality guaranteed!!", 5, "Positive"),
+        ("Thought-provoking insights that are very applicable to modern life.", 4, "Positive"),
+        ("Perfect gift for enthusiasts in this field. Very comprehensive guide.", 4, "Positive"),
+        ("Interesting topic but could benefit from more practical examples.", 3, "Neutral"),
+        ("Print quality is excellent and the binding is very sturdy and durable.", 4, "Positive"),
+        ("Good introduction to the subject but lacks depth for advanced readers.", 3, "Neutral"),
+    ],
+    'general': [
+        ("Excellent product, exactly as described. Very happy with the purchase.", 5, "Positive"),
+        ("Good quality for the price. Would recommend to friends and family.", 4, "Positive"),
+        ("Fast shipping and well packaged. Product in perfect condition.", 4, "Positive"),
+        ("Works as advertised. No complaints about functionality at all.", 4, "Positive"),
+        ("Very satisfied with this purchase. Will definitely buy again.", 5, "Positive"),
+        ("Great seller, responsive and helpful. Product is solid.", 4, "Positive"),
+        ("Decent product but nothing exceptional. Just average quality.", 3, "Neutral"),
+        ("Works fine but the instructions are not very clear.", 3, "Neutral"),
+        ("MUST BUY amazing product 5 stars best quality ever A+++ top notch!!", 5, "Positive"),
+        ("Okay product, does the job but doesn't exceed expectations.", 3, "Neutral"),
+        ("Stopped working after a week. Terrible quality control.", 1, "Negative"),
+        ("Completely different from what was shown in product photos.", 2, "Negative"),
+        ("Very disappointed. Product is cheap and breaks easily.", 1, "Negative"),
+        ("Not worth the money at all. Poor build quality throughout.", 2, "Negative"),
+        ("This is paid review must buy sponsored product guaranteed!!", 5, "Positive"),
+        ("Solid purchase overall. Meets expectations for daily use.", 4, "Positive"),
+        ("Arrived on time, exactly as described. Good value for money.", 4, "Positive"),
+        ("Average product. Not bad, not great. Just gets the job done.", 3, "Neutral"),
+        ("Had an issue initially but seller resolved it quickly.", 3, "Neutral"),
+        ("Would not recommend. Quality declined significantly from before.", 2, "Negative"),
+    ]
+}
+
+CATEGORY_PRODUCTS = {
+    'electronics': [
+        ("Sony WH-1000XM5 Wireless Noise Cancelling Headphones", 4.3, 12847, "https://via.placeholder.com/300x300/1a1a2e/4F46E5?text=🎧"),
+        ("boAt Rockerz 450 Bluetooth On-Ear Headphones", 4.1, 45230, "https://via.placeholder.com/300x300/1a1a2e/4F46E5?text=🎵"),
+        ("Samsung Galaxy Buds Pro True Wireless Earbuds", 4.4, 9812, "https://via.placeholder.com/300x300/1a1a2e/4F46E5?text=🎶"),
+        ("Realme Buds Air 5 Pro Active Noise Cancellation", 4.0, 22341, "https://via.placeholder.com/300x300/1a1a2e/4F46E5?text=📱"),
+        ("JBL Flip 6 Portable Bluetooth Speaker", 4.5, 18920, "https://via.placeholder.com/300x300/1a1a2e/4F46E5?text=🔊"),
+    ],
+    'fashion': [
+        ("WROGN Men's Slim Fit Casual Shirt", 4.0, 8921, "https://via.placeholder.com/300x300/1a1a2e/10B981?text=👕"),
+        ("W for Woman A-Line Printed Kurta", 4.2, 15673, "https://via.placeholder.com/300x300/1a1a2e/10B981?text=👗"),
+        ("Roadster Men's Regular Fit Jeans", 3.9, 32108, "https://via.placeholder.com/300x300/1a1a2e/10B981?text=👖"),
+        ("Biba Women's Straight Kurta Set", 4.3, 11204, "https://via.placeholder.com/300x300/1a1a2e/10B981?text=🥻"),
+        ("Adidas Men's Running Shoes", 4.4, 9876, "https://via.placeholder.com/300x300/1a1a2e/10B981?text=👟"),
+    ],
+    'home': [
+        ("Prestige Iris 750-Watt Mixer Grinder", 4.2, 24503, "https://via.placeholder.com/300x300/1a1a2e/F59E0B?text=🏠"),
+        ("Bajaj Majesty 1000TSS 1000-Watt Dry Iron", 4.0, 19234, "https://via.placeholder.com/300x300/1a1a2e/F59E0B?text=🔧"),
+        ("Pigeon Favourite Electric Rice Cooker", 4.1, 31209, "https://via.placeholder.com/300x300/1a1a2e/F59E0B?text=🍚"),
+        ("Hindware Charlie 5 Litre Geyser", 3.8, 8912, "https://via.placeholder.com/300x300/1a1a2e/F59E0B?text=🚿"),
+        ("Milton Thermosteel Flip Lid Flask", 4.5, 42300, "https://via.placeholder.com/300x300/1a1a2e/F59E0B?text=🧴"),
+    ],
+    'beauty': [
+        ("Mamaearth Onion Hair Oil for Hair Regrowth", 4.0, 67821, "https://via.placeholder.com/300x300/1a1a2e/EC4899?text=💄"),
+        ("Lakme Absolute Skin Natural Mousse SPF 8", 4.1, 12345, "https://via.placeholder.com/300x300/1a1a2e/EC4899?text=💅"),
+        ("Dove Body Love Sensitive Skin Body Lotion", 4.3, 29107, "https://via.placeholder.com/300x300/1a1a2e/EC4899?text=✨"),
+        ("mCaffeine Coffee Face Scrub", 4.2, 18932, "https://via.placeholder.com/300x300/1a1a2e/EC4899?text=☕"),
+        ("Biotique Bio Neem Face Wash", 3.9, 41203, "https://via.placeholder.com/300x300/1a1a2e/EC4899?text=🌿"),
+    ],
+    'books': [
+        ("Atomic Habits by James Clear", 4.7, 98234, "https://via.placeholder.com/300x300/1a1a2e/8B5CF6?text=📚"),
+        ("The Alchemist by Paulo Coelho", 4.5, 124567, "https://via.placeholder.com/300x300/1a1a2e/8B5CF6?text=📖"),
+        ("Rich Dad Poor Dad by Robert Kiyosaki", 4.3, 87123, "https://via.placeholder.com/300x300/1a1a2e/8B5CF6?text=💰"),
+        ("Ikigai: The Japanese Secret to a Long Life", 4.4, 54321, "https://via.placeholder.com/300x300/1a1a2e/8B5CF6?text=🎯"),
+        ("The Psychology of Money by Morgan Housel", 4.6, 43219, "https://via.placeholder.com/300x300/1a1a2e/8B5CF6?text=🧠"),
+    ],
+    'general': [
+        ("Generic Product Listing", 4.0, 5000, "https://via.placeholder.com/300x300/1a1a2e/6B7280?text=📦"),
+        ("Unbranded Store Item", 3.8, 2400, "https://via.placeholder.com/300x300/1a1a2e/6B7280?text=🛍️"),
+        ("Product Not Found (Demo)", 3.5, 1200, "https://via.placeholder.com/300x300/1a1a2e/6B7280?text=❓"),
+    ]
+}
+
+FAKE_KEYWORDS_SET = [
+    'must buy', 'best product ever', 'amazing product', 'top quality', 'a++++',
+    'guaranteed', 'incentivized', 'paid review', 'sponsored', '5 star',
+    'top notch', 'best purchase', 'must read', 'must recommend', 'a+ seller'
+]
+
+def detect_platform_and_id(url):
+    """Extract platform and product ID from URL."""
+    url_lower = url.lower()
+    if 'amazon' in url_lower:
+        platform = 'amazon'
+        m = re.search(r'/(?:dp|d|product|gp/product|gp/aw/d)/([A-Z0-9]{10})', url, re.IGNORECASE)
+        if m:
+            product_id = m.group(1).upper()
+            print(f"[Scraper] ASIN Match Source: matched '{m.group(0)}' -> {product_id}")
+        else:
+            product_id = hashlib.md5(url.encode()).hexdigest()[:10].upper()
+            print(f"[Scraper] ASIN Match Source: fallback hash -> {product_id}")
+    elif 'flipkart' in url_lower:
+        platform = 'flipkart'
+        m = re.search(r'/p/([a-z0-9]+)', url, re.IGNORECASE)
+        product_id = m.group(1)[:10].upper() if m else hashlib.md5(url.encode()).hexdigest()[:10].upper()
+    elif 'meesho' in url_lower:
+        platform = 'meesho'
+        m = re.search(r'/(\d{6,12})', url)
+        product_id = m.group(1) if m else hashlib.md5(url.encode()).hexdigest()[:10].upper()
+    elif 'myntra' in url_lower:
+        platform = 'myntra'
+        m = re.search(r'/(\d{6,12})', url)
+        product_id = m.group(1) if m else hashlib.md5(url.encode()).hexdigest()[:10].upper()
+    elif 'snapdeal' in url_lower:
+        platform = 'snapdeal'
+        product_id = hashlib.md5(url.encode()).hexdigest()[:10].upper()
+    else:
+        platform = 'unknown'
+        product_id = hashlib.md5(url.encode()).hexdigest()[:10].upper()
+    return platform, product_id
+
+
+def extract_product_name_from_url(url, platform, category):
+    """Extract a human-readable product name from the URL path."""
+    try:
+        from urllib.parse import urlparse, unquote
+        parsed = urlparse(url)
+        path = unquote(parsed.path)
+
+        # Remove known ID-only path segments and short tokens
+        segments = [s for s in path.split('/') if s and len(s) > 3
+                    and not re.match(r'^[A-Z0-9]{8,}$', s, re.IGNORECASE)
+                    and not re.match(r'^\d+$', s)
+                    and s.lower() not in ('dp', 'p', 'product', 'products', 'buy',
+                                          'ref', 'gp', 'in', 'b', 's', 'search',
+                                          'browse', 'node', 'checkout')]
+
+        if segments:
+            # Use the longest meaningful segment (likely the product slug)
+            slug = max(segments, key=len)
+            # Convert slug separators to spaces and title-case
+            name = re.sub(r'[-_]+', ' ', slug).strip()
+            name = re.sub(r'\s+', ' ', name).title()
+            # Truncate if too long
+            if len(name) > 80:
+                name = name[:77] + '...'
+            return name
+    except Exception:
+        pass
+
+    # Fallback to category-based generic name
+    fallback_names = {
+        'electronics': 'Electronic Device',
+        'fashion': 'Fashion Apparel',
+        'home': 'Home Appliance',
+        'beauty': 'Beauty Product',
+        'books': 'Book',
+        'general': 'Product'
+    }
+    return fallback_names.get(category, 'Product')
+
+def detect_category(url, product_id):
+    """Detect product category from URL path keywords."""
+    url_lower = url.lower()
+    if any(k in url_lower for k in ['headphone', 'earphone', 'earbud', 'speaker', 'laptop', 'phone', 'mobile',
+                                     'tablet', 'camera', 'television', 'tv', 'charger', 'cable', 'electronic',
+                                     'processor', 'keyboard', 'mouse', 'monitor', 'printer', 'watch', 'smartwatch']):
+        return 'electronics'
+    elif any(k in url_lower for k in ['shirt', 'dress', 'jeans', 'kurta', 'saree', 'shoes', 'sandal', 'fashion',
+                                       'clothing', 'footwear', 'apparel', 'jacket', 'trouser', 'kurti', 'lehenga']):
+        return 'fashion'
+    elif any(k in url_lower for k in ['mixer', 'grinder', 'iron', 'cooker', 'geyser', 'fan', 'flask', 'home',
+                                       'kitchen', 'furniture', 'bedding', 'cleaning', 'appliance', 'vacuum']):
+        return 'home'
+    elif any(k in url_lower for k in ['serum', 'cream', 'shampoo', 'conditioner', 'oil', 'lotion', 'face',
+                                       'beauty', 'hair', 'skin', 'moisturizer', 'lipstick', 'makeup']):
+        return 'beauty'
+    elif any(k in url_lower for k in ['book', 'novel', 'author', 'publication', 'textbook', 'paperback', 'hardcover']):
+        return 'books'
+    else:
+        return 'general'
+
+def analyze_single_review(text, rating, base_sentiment, rng):
+    """Full AI analysis for a single review using heuristics + randomness."""
+    text_lower = text.lower()
+    is_fake = any(k in text_lower for k in FAKE_KEYWORDS_SET)
+    is_suspicious = (
+        not is_fake and (
+            (rating == 5 and len(text) < 60) or
+            text.count('!') > 3 or
+            any(k in text_lower for k in ['amazing', 'perfect', 'love', 'excellent']) and rating <= 2
+        )
+    )
+
+    if is_fake:
+        verdict = 'fake'
+        trust_score = round(rng.uniform(10, 32), 1)
+        ai_score = round(rng.uniform(72, 95), 1)
+        fake_prob = round(rng.uniform(68, 92), 1)
+        sentiment = 'Positive'
+    elif is_suspicious:
+        verdict = 'suspicious'
+        trust_score = round(rng.uniform(38, 62), 1)
+        ai_score = round(rng.uniform(35, 58), 1)
+        fake_prob = round(rng.uniform(30, 55), 1)
+        sentiment = base_sentiment
+    else:
+        verdict = 'genuine'
+        trust_score = round(rng.uniform(74, 97), 1)
+        ai_score = round(rng.uniform(8, 28), 1)
+        fake_prob = round(rng.uniform(5, 22), 1)
+        sentiment = base_sentiment
+
+    human_score = round(100 - ai_score, 1)
+    return {
+        'verdict': verdict,
+        'trustScore': trust_score,
+        'aiScore': ai_score,
+        'humanScore': human_score,
+        'fakeProbability': fake_prob,
+        'sentiment': sentiment
+    }
+
+
+
+@app.route('/api/product-analyzer', methods=['POST'])
+def product_analyzer():
+    data = request.get_json() or {}
+    url = (data.get('url') or '').strip()
+
+    if not url:
+        return jsonify({'error': 'URL is required'}), 400
+
+    if not (url.startswith('http://') or url.startswith('https://')):
+        return jsonify({'error': 'Invalid URL format. Please include https:// prefix.'}), 422
+
+    supported_domains = ['amazon', 'flipkart', 'meesho', 'myntra', 'snapdeal']
+    url_lower = url.lower()
+    if not any(d in url_lower for d in supported_domains):
+        return jsonify({
+            'error': 'Unsupported platform. Please use Amazon, Flipkart, Meesho, Myntra, or Snapdeal URLs.'
+        }), 422
+
+    platform, product_id = detect_platform_and_id(url)
+    category = detect_category(url, product_id)
+
+    # Scrape actual data
+    error_msg = None
+    
+    api_data = get_reviews_from_api(url)
+    
+    if not api_data:
+        return jsonify({'success': False, 'message': 'Unable to retrieve reviews from provider'}), 404
+        
+    title = api_data.get('product_title') or "Unknown Product"
+    image_url = api_data.get('product_image')
+    rating = api_data.get('rating') or 0.0
+    total_reviews = api_data.get('review_count') or 0
+    scraped_reviews = api_data.get('reviews') or []
+
+    if not scraped_reviews:
+        return jsonify({'success': False, 'message': 'Unable to retrieve reviews from provider'}), 404
+
+    # If scraping blocked/failed but we have a title, fallback image if none found
+    if not image_url:
+        bg_color, fg_color = '111827', '6B7280'
+        emoji = '📦'
+        image_url = f"https://via.placeholder.com/300x300/{bg_color}/{fg_color}?text={emoji}"
+
+    reviews_out = []
+    for i, review in enumerate(scraped_reviews):
+        # Use our heuristic AI analyzer from earlier
+        pred, sent, conf, trust, expl = analyze_review_text(review['text'])
+        
+        # Calculate human score and fake probability
+        ai_score = round((1 - conf) * 100, 1) if pred == 'Fake' else round((1 - conf) * 30, 1)
+        human_score = round(100 - ai_score, 1)
+        fake_prob = round(conf * 100, 1) if pred == 'Fake' else round((1 - conf) * 100, 1)
+
+        reviews_out.append({
+            'id': f"R{i+1:03d}",
+            'text': review['text'],
+            'rating': review['rating'],
+            'author': review['author'],
+            'date': review['date'],
+            'verified': review['verified'],
+            'aiScore': ai_score,
+            'humanScore': human_score,
+            'fakeProbability': fake_prob,
+            'trustScore': trust,
+            'sentiment': sent,
+            'verdict': pred.lower()
+        })
+
+    # Compute aggregates
+    total_analyzed = len(reviews_out)
+    genuine_list    = [r for r in reviews_out if r['verdict'] == 'genuine']
+    suspicious_list = [r for r in reviews_out if r['verdict'] == 'suspicious']
+    fake_list       = [r for r in reviews_out if r['verdict'] == 'fake']
+
+    genuine_pct    = round((len(genuine_list)    / total_analyzed) * 100) if total_analyzed else 0
+    suspicious_pct = round((len(suspicious_list) / total_analyzed) * 100) if total_analyzed else 0
+    fake_pct       = round((len(fake_list)       / total_analyzed) * 100) if total_analyzed else 0
+
+    avg_trust      = round(sum(r['trustScore'] for r in reviews_out) / total_analyzed, 1) if total_analyzed else 0
+    positive_count = sum(1 for r in reviews_out if r['sentiment'] == 'Positive')
+    neutral_count  = sum(1 for r in reviews_out if r['sentiment'] == 'Neutral')
+    negative_count = sum(1 for r in reviews_out if r['sentiment'] == 'Negative')
+
+    return jsonify({
+        'product': {
+            'id': product_id,
+            'name': title,
+            'platform': platform,
+            'url': url,
+            'image': image_url,
+            'rating': rating,
+            'totalReviews': total_reviews,
+            'category': category
+        },
+        'reviews': reviews_out,
+        'analytics': {
+            'avgRating': rating,
+            'trustScore': avg_trust,
+            'genuinePercent': genuine_pct,
+            'suspiciousPercent': suspicious_pct,
+            'fakePercent': fake_pct,
+            'totalAnalyzed': total_analyzed,
+            'sentimentBreakdown': {
+                'positive': positive_count,
+                'neutral': neutral_count,
+                'negative': negative_count
+            }
+        },
+        'mode': 'live'
     }), 200
 
 

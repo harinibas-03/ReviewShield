@@ -181,5 +181,13 @@ export const ApiService = {
 
   async getAdminOverview() {
     return await request('/admin/overview');
+  },
+
+  // Product Analyzer API
+  async analyzeProductUrl(url) {
+    return await request('/product-analyzer', {
+      method: 'POST',
+      body: JSON.stringify({ url })
+    });
   }
 };

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import Navbar from './components/Navbar';
+import RoleGuard from './components/RoleGuard';
 import LandingPage from './pages/LandingPage';
 import AuthPages from './pages/AuthPages';
 import ConsumerDashboard from './pages/ConsumerDashboard';
@@ -11,16 +12,13 @@ import AIReviewDetection from './pages/AIReviewDetection';
 import ExplainableAIPage from './pages/ExplainableAIPage';
 import AdminDashboard from './pages/AdminDashboard';
 import { ApiService } from './services/api';
+import { getDefaultPage } from './rbac';
 import { Menu } from 'lucide-react';
 
 export default function App() {
   // Login page is the FIRST default screen per requirement
   const [currentPage, setCurrentPage] = useState('login');
   const [user, setUser] = useState(() => ApiService.getStoredUser());
-  const [activeRole, setActiveRole] = useState(() => {
-    const stored = ApiService.getStoredUser();
-    return stored ? stored.Role || stored.role : 'consumer';
-  });
 
   // Mobile sidebar visibility
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -63,19 +61,8 @@ export default function App() {
       status: loggedUser.Status || 'Active'
     };
     setUser(formattedUser);
-    const userRole = formattedUser.role;
-    setActiveRole(userRole);
-
-    // Redirect user to landing portal based on role
-    if (userRole === 'consumer') {
-      setCurrentPage('dashboard');
-    } else if (userRole === 'business-admin') {
-      setCurrentPage('business-analytics');
-    } else if (userRole === 'system-admin' || userRole === 'admin') {
-      setCurrentPage('admin-cloud');
-    } else {
-      setCurrentPage('dashboard');
-    }
+    // Redirect to the role's default landing page (driven by rbac.js)
+    setCurrentPage(getDefaultPage(formattedUser.role));
   };
 
   const handleLogout = () => {
@@ -84,11 +71,10 @@ export default function App() {
     setCurrentPage('login'); // Return to login screen
   };
 
-  const handleRoleChange = (newRole) => {
-    setActiveRole(newRole);
-    if (user) {
-      setUser(prev => ({ ...prev, role: newRole }));
-    }
+  // Navigate wrapper: page state is the single source of truth for routing
+  const navigateTo = (page) => {
+    setCurrentPage(page);
+    setMobileMenuOpen(false);
   };
 
   // Check if current page is full-screen auth / marketing
@@ -104,12 +90,13 @@ export default function App() {
     if (currentPage === 'bulk-upload') return 'bulk-upload';
     if (currentPage === 'reports') return 'reports';
     if (currentPage === 'gnn') return 'gnn';
-    if (currentPage === 'clusters') return 'clusters';
     if (currentPage === 'admin-users') return 'admin-users';
     if (currentPage === 'admin-datasets') return 'admin-datasets';
     if (currentPage === 'admin-cloud') return 'admin-cloud';
     return null;
   };
+
+  const userRole = user?.role || '';
 
   return (
     <div className="bg-gray-950 text-gray-300 min-h-screen">
@@ -135,7 +122,7 @@ export default function App() {
             <Menu size={20} />
           </button>
 
-          {/* Sidebar Navigation */}
+          {/* Sidebar Navigation — filtered to role-permitted items only */}
           <div className={`${mobileMenuOpen ? "block" : "hidden"} lg:block`}>
             {/* Backdrop for mobile */}
             {mobileMenuOpen && (
@@ -146,10 +133,7 @@ export default function App() {
             )}
             <Sidebar
               currentPage={currentPage}
-              onNavigate={(page) => {
-                setCurrentPage(page);
-                setMobileMenuOpen(false);
-              }}
+              onNavigate={navigateTo}
               user={user}
               onLogout={handleLogout}
             />
@@ -160,54 +144,71 @@ export default function App() {
             {/* Topbar Navbar */}
             <Navbar
               currentPage={currentPage}
-              activeRole={activeRole}
-              onRoleChange={handleRoleChange}
-              onNavigate={setCurrentPage}
+              activeRole={userRole}
+              onNavigate={navigateTo}
             />
 
-            {/* Dashboard Routing Screens */}
+            {/* Dashboard Routing Screens — each wrapped in RoleGuard */}
             <main className="p-6 flex-1 space-y-6">
 
               {/* Consumer dashboards */}
               {['dashboard', 'checker', 'analyzer', 'history'].includes(currentPage) && (
-                <ConsumerDashboard
-                  activeSubTab={getSubTabContext()}
-                  reviews={reviews}
-                  loadingReviews={loadingReviews}
-                  onAddReview={handleAddReview}
-                  onRefreshReviews={fetchReviews}
-                  onNavigate={setCurrentPage}
-                  user={user}
-                />
+                <RoleGuard pageId={currentPage} userRole={userRole} onNavigate={navigateTo}>
+                  <ConsumerDashboard
+                    activeSubTab={getSubTabContext()}
+                    reviews={reviews}
+                    loadingReviews={loadingReviews}
+                    onAddReview={handleAddReview}
+                    onRefreshReviews={fetchReviews}
+                    onNavigate={navigateTo}
+                    user={user}
+                  />
+                </RoleGuard>
               )}
 
               {/* Business dashboards */}
               {['business-analytics', 'bulk-upload', 'reports'].includes(currentPage) && (
-                <BusinessDashboard
-                  activeSubTab={getSubTabContext()}
-                  user={user}
-                  onRefresh={fetchReviews}
-                />
+                <RoleGuard pageId={currentPage} userRole={userRole} onNavigate={navigateTo}>
+                  <BusinessDashboard
+                    activeSubTab={getSubTabContext()}
+                    user={user}
+                    onRefresh={fetchReviews}
+                  />
+                </RoleGuard>
               )}
 
-              {/* GNN Dashboards */}
-              {['gnn', 'clusters'].includes(currentPage) && (
-                <GNNDashboard
-                  activeSubTab={getSubTabContext()}
-                />
+              {/* GNN Dashboard */}
+              {currentPage === 'gnn' && (
+                <RoleGuard pageId="gnn" userRole={userRole} onNavigate={navigateTo}>
+                  <GNNDashboard activeSubTab="gnn" />
+                </RoleGuard>
               )}
 
               {/* AI & NLP dashboards */}
-              {currentPage === 'nlp' && <NLPAnalysisPage />}
-              {currentPage === 'ai-detect' && <AIReviewDetection />}
-              {currentPage === 'explainable' && <ExplainableAIPage />}
+              {currentPage === 'nlp' && (
+                <RoleGuard pageId="nlp" userRole={userRole} onNavigate={navigateTo}>
+                  <NLPAnalysisPage />
+                </RoleGuard>
+              )}
+              {currentPage === 'ai-detect' && (
+                <RoleGuard pageId="ai-detect" userRole={userRole} onNavigate={navigateTo}>
+                  <AIReviewDetection />
+                </RoleGuard>
+              )}
+              {currentPage === 'explainable' && (
+                <RoleGuard pageId="explainable" userRole={userRole} onNavigate={navigateTo}>
+                  <ExplainableAIPage />
+                </RoleGuard>
+              )}
 
               {/* Administrative dashboards */}
               {['admin-users', 'admin-datasets', 'admin-cloud'].includes(currentPage) && (
-                <AdminDashboard
-                  activeSubTab={getSubTabContext()}
-                  user={user}
-                />
+                <RoleGuard pageId={currentPage} userRole={userRole} onNavigate={navigateTo}>
+                  <AdminDashboard
+                    activeSubTab={getSubTabContext()}
+                    user={user}
+                  />
+                </RoleGuard>
               )}
             </main>
           </div>

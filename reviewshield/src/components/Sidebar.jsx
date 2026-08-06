@@ -1,10 +1,12 @@
 import React from 'react';
 import { 
   LayoutDashboard, Search, Globe, History, BrainCircuit, Cpu, 
-  Info, Network, Layers, TrendingUp, UploadCloud, FileSpreadsheet, 
+  Info, Network, TrendingUp, UploadCloud, FileSpreadsheet, 
   Users, Database, Cloud, ShieldCheck, LogOut
 } from 'lucide-react';
+import { isPageAllowed } from '../rbac';
 
+// Full menu definition — items are filtered per role at render time
 const MENU_SECTIONS = [
   {
     title: "Dashboard",
@@ -31,8 +33,7 @@ const MENU_SECTIONS = [
   {
     title: "Graph Intelligence",
     items: [
-      { id: "gnn", label: "GNN Network View", icon: Network },
-      { id: "clusters", label: "Cluster Analysis", icon: Layers }
+      { id: "gnn", label: "GNN Network View", icon: Network }
     ]
   },
   {
@@ -54,6 +55,17 @@ const MENU_SECTIONS = [
 ];
 
 export default function Sidebar({ currentPage, onNavigate, user, onLogout }) {
+  const userRole = user?.role || '';
+
+  // Filter sections so only allowed pages for this role are shown.
+  // Sections with no visible items are hidden entirely.
+  const visibleSections = MENU_SECTIONS
+    .map(section => ({
+      ...section,
+      items: section.items.filter(item => isPageAllowed(userRole, item.id))
+    }))
+    .filter(section => section.items.length > 0);
+
   return (
     <aside className="w-64 bg-gray-900 border-r border-gray-800 flex flex-col h-screen fixed left-0 top-0 z-40 text-gray-300">
       {/* Brand Header */}
@@ -67,9 +79,9 @@ export default function Sidebar({ currentPage, onNavigate, user, onLogout }) {
         </div>
       </div>
 
-      {/* Nav Menu */}
+      {/* Nav Menu — only role-permitted items rendered */}
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5 scrollbar-thin">
-        {MENU_SECTIONS.map((section, idx) => (
+        {visibleSections.map((section, idx) => (
           <div key={idx} className="space-y-1">
             <h2 className="px-3 text-[10px] font-bold text-gray-500 uppercase tracking-wider">
               {section.title}
