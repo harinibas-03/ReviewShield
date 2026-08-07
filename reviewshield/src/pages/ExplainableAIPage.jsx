@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import TrustScoreGauge from '../components/TrustScoreGauge';
-import { ShieldCheck, Info, Calendar, Clock, PenTool, Brain, AlertTriangle } from 'lucide-react';
+import { ShieldCheck, Info, Calendar, Clock, PenTool, Brain, AlertTriangle, Tag, Package, Star, FileText, Bot } from 'lucide-react';
 
 const PRESET_EXPLANATIONS = [
   {
@@ -9,6 +9,14 @@ const PRESET_EXPLANATIONS = [
     text: "This product is literally the best smart watch ever purchased!! Changed my life completely, absolute masterpiece of design, recommended to everyone!!",
     trust: 12,
     verdict: "fake",
+    productName: "Premium Smart Watch Series 7",
+    category: "Electronics",
+    rating: 5.0,
+    sentiment: "Positive",
+    writingStyle: "Robotic",
+    timelineStatus: "Valid",
+    ratingMismatch: false,
+    ratingMismatchText: "",
     features: [
       {
         title: "Account Age Profiling",
@@ -47,6 +55,14 @@ const PRESET_EXPLANATIONS = [
     text: "Decent quality, arrived fine. But the charging cable is super short. Overall a good buy for the discount price.",
     trust: 54,
     verdict: "suspicious",
+    productName: "Fast Charging USB-C Cable",
+    category: "Electronics",
+    rating: 4.0,
+    sentiment: "Positive",
+    writingStyle: "Promotional",
+    timelineStatus: "Valid",
+    ratingMismatch: false,
+    ratingMismatchText: "",
     features: [
       {
         title: "Account Age Profiling",
@@ -85,6 +101,14 @@ const PRESET_EXPLANATIONS = [
     text: "I bought these gym weights two weeks ago. Assembly was a bit painful since the wrench provided is tiny, but the stability is great.",
     trust: 92,
     verdict: "genuine",
+    productName: "Hex Dumbbell Set (Pair)",
+    category: "Fitness",
+    rating: 4.0,
+    sentiment: "Positive",
+    writingStyle: "Natural",
+    timelineStatus: "Valid",
+    ratingMismatch: false,
+    ratingMismatchText: "",
     features: [
       {
         title: "Account Age Profiling",
@@ -119,9 +143,112 @@ const PRESET_EXPLANATIONS = [
   }
 ];
 
-export default function ExplainableAIPage() {
-  const [selectedPresetId, setSelectedPresetId] = useState("EX-01");
-  const selectedPreset = PRESET_EXPLANATIONS.find(e => e.id === selectedPresetId) || PRESET_EXPLANATIONS[0];
+export default function ExplainableAIPage({ latestAnalysisResult, onNavigate, setLatestAnalysisResult }) {
+  const handleOpenAiDetection = () => {
+    if (setLatestAnalysisResult && selectedPreset) {
+      setLatestAnalysisResult({
+        text: selectedPreset.text,
+        trustScore: selectedPreset.trust,
+        verdict: selectedPreset.verdict,
+        productName: selectedPreset.productName,
+        category: selectedPreset.category,
+        rating: selectedPreset.rating,
+        sentiment: selectedPreset.sentiment,
+        timelineStatus: selectedPreset.timelineStatus,
+        ratingMismatch: selectedPreset.ratingMismatch,
+        ratingMismatchText: selectedPreset.ratingMismatchText,
+        explanation: selectedPreset.summary,
+        aiScore: selectedPreset.id === 'LATEST' ? latestAnalysisResult.aiScore : (100 - selectedPreset.trust),
+        confidence: selectedPreset.id === 'LATEST' ? (latestAnalysisResult.humanProbability || latestAnalysisResult.confidence) : (selectedPreset.verdict === 'genuine' ? selectedPreset.trust : (100 - selectedPreset.trust))
+      });
+    }
+    if (onNavigate) {
+      onNavigate('ai-detect');
+    }
+  };
+  const latestPreset = latestAnalysisResult ? {
+    id: "LATEST",
+    label: "Latest Checked Review",
+    text: latestAnalysisResult.text,
+    trust: latestAnalysisResult.trustScore,
+    verdict: latestAnalysisResult.verdict,
+    productName: latestAnalysisResult.productName || 'Store Item',
+    category: latestAnalysisResult.category || 'Electronics',
+    rating: latestAnalysisResult.rating || 5.0,
+    sentiment: latestAnalysisResult.sentiment || 'N/A',
+    writingStyle: latestAnalysisResult.verdict === 'genuine' ? 'Natural' : latestAnalysisResult.verdict === 'suspicious' ? 'Promotional' : 'Robotic',
+    timelineStatus: latestAnalysisResult.timelineStatus || 'Valid',
+    ratingMismatch: latestAnalysisResult.ratingMismatch || false,
+    ratingMismatchText: latestAnalysisResult.ratingMismatchText || '',
+    features: [
+      {
+        title: "Account Age Profiling",
+        score: latestAnalysisResult.verdict === 'fake' ? 95 : latestAnalysisResult.verdict === 'suspicious' ? 42 : 8,
+        desc: latestAnalysisResult.verdict === 'fake' 
+          ? "The reviewer account was registered recently. Normal verification cycles average 180+ days."
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "Account age is low. The user has a pattern of posting only 5-star reviews."
+          : "Account age indicates long-standing history with regular verified purchasing activity.",
+        icon: Calendar,
+        color: latestAnalysisResult.verdict === 'fake' 
+          ? "text-danger border-danger/25 bg-danger/10"
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "text-warning border-warning/25 bg-warning/10"
+          : "text-success border-success/25 bg-success/10"
+      },
+      {
+        title: "Temporal Coordination",
+        score: latestAnalysisResult.verdict === 'fake' ? 91 : latestAnalysisResult.verdict === 'suspicious' ? 31 : 12,
+        desc: latestAnalysisResult.verdict === 'fake'
+          ? "Timing aligns perfectly with coordinated reviewer accounts targeting the same seller catalog."
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "Review submitted during active campaign deal, correlating with minor traffic spikes."
+          : "Review posted after typical usage-validation interval, representing normal organic pattern.",
+        icon: Clock,
+        color: latestAnalysisResult.verdict === 'fake' 
+          ? "text-danger border-danger/25 bg-danger/10"
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "text-gray-400 border-gray-850 bg-gray-950"
+          : "text-success border-success/25 bg-success/10"
+      },
+      {
+        title: "Writing Style Cosine Match",
+        score: latestAnalysisResult.verdict === 'fake' ? 94 : latestAnalysisResult.verdict === 'suspicious' ? 52 : 15,
+        desc: latestAnalysisResult.verdict === 'fake'
+          ? "BERT embedding cosine similarity matches the boilerplate syntax of known review-bot templates."
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "Linguistic vectors show phrase matches, but include product specifics."
+          : "Linguistic cosine similarity matches standard human text variations. Minimal template overlap.",
+        icon: PenTool,
+        color: latestAnalysisResult.verdict === 'fake' 
+          ? "text-danger border-danger/25 bg-danger/10"
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "text-warning border-warning/25 bg-warning/10"
+          : "text-success border-success/25 bg-success/10"
+      },
+      {
+        title: "AI Predictability Probability",
+        score: latestAnalysisResult.verdict === 'fake' ? 87 : latestAnalysisResult.verdict === 'suspicious' ? 38 : 11,
+        desc: latestAnalysisResult.verdict === 'fake'
+          ? "Lexical perplexity index is extremely low, indicating machine-generated text."
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "Standard sentence structures indicating potential template-assisted human behavior."
+          : "High perplexity and high burstiness. Syntactic patterns represent natural organic human speech.",
+        icon: Brain,
+        color: latestAnalysisResult.verdict === 'fake' 
+          ? "text-danger border-danger/25 bg-danger/10"
+          : latestAnalysisResult.verdict === 'suspicious'
+          ? "text-gray-400 border-gray-850 bg-gray-950"
+          : "text-success border-success/25 bg-success/10"
+      }
+    ],
+    summary: latestAnalysisResult.reasons ? latestAnalysisResult.reasons.join(". ") : "AI analysis verified against linguistic corpus."
+  } : null;
+
+  const [selectedPresetId, setSelectedPresetId] = useState(() => latestAnalysisResult ? "LATEST" : "EX-01");
+  const selectedPreset = selectedPresetId === "LATEST" && latestPreset
+    ? latestPreset
+    : PRESET_EXPLANATIONS.find(e => e.id === selectedPresetId) || PRESET_EXPLANATIONS[0];
 
   return (
     <div className="space-y-6">
@@ -139,6 +266,9 @@ export default function ExplainableAIPage() {
           onChange={(e) => setSelectedPresetId(e.target.value)}
           className="bg-gray-950 border border-gray-850 rounded-xl px-4 py-2 text-xs text-gray-300 focus:outline-none w-full sm:w-64"
         >
+          {latestAnalysisResult && (
+            <option value="LATEST">Latest Checked Review</option>
+          )}
           {PRESET_EXPLANATIONS.map(p => (
             <option key={p.id} value={p.id}>{p.label}</option>
           ))}
@@ -159,43 +289,152 @@ export default function ExplainableAIPage() {
         </div>
       </div>
 
-      {/* Metric Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {selectedPreset.features.map((feat, idx) => {
-          const Icon = feat.icon;
-          return (
-            <div key={idx} className="bg-gray-900 border border-gray-800 rounded-3xl p-5 shadow-xl flex gap-4">
-              <div className={`w-11 h-11 rounded-xl shrink-0 flex items-center justify-center border ${feat.color}`}>
-                <Icon size={18} />
-              </div>
-              <div className="space-y-2 flex-1">
-                <div className="flex justify-between items-center">
-                  <h4 className="text-xs font-bold text-white uppercase tracking-wider">{feat.title}</h4>
-                  <span className="text-xs font-bold font-mono text-white">{feat.score}% risk</span>
-                </div>
-                <div className="h-1.5 bg-gray-950 rounded-full overflow-hidden">
-                  <div className="h-full bg-danger rounded-full" style={{ width: `${feat.score}%`, backgroundColor: feat.score > 70 ? '#EF4444' : feat.score > 40 ? '#F59E0B' : '#10B981' }}></div>
-                </div>
-                <p className="text-xs text-gray-400 leading-relaxed mt-2">{feat.desc}</p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      {/* Review Insights Section */}
+      <div className="bg-gray-900 border border-gray-800 rounded-3xl p-6 shadow-xl relative overflow-hidden">
+        <div className="flex items-center gap-2 border-b border-gray-850 pb-3 mb-4">
+          <Info size={16} className="text-accent" />
+          <h3 className="text-sm font-bold text-white uppercase tracking-wider">Review Insights</h3>
+        </div>
 
-      {/* Natural Language Summary Explainer Card */}
-      <div className="bg-gray-900/60 border border-primary/20 bg-gradient-to-tr from-primary/5 to-accent/5 rounded-3xl p-6 shadow-2xl relative overflow-hidden backdrop-blur-md">
-        <div className="flex gap-4">
-          <div className="w-10 h-10 bg-primary/10 border border-primary/20 text-accent rounded-xl flex items-center justify-center shrink-0">
-            <ShieldCheck size={20} className="text-glow-accent animate-pulse" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+          {/* Product Name */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <Package size={12} className="text-accent" />
+              Product Name
+            </span>
+            <span className="text-sm font-bold text-white block truncate">
+              {selectedPreset.productName || 'N/A'}
+            </span>
           </div>
-          <div className="space-y-2">
-            <h4 className="text-sm font-bold text-white flex items-center gap-2">
-              <span>Explainable AI Diagnostic Verdict Summary</span>
-            </h4>
-            <p className="text-xs text-gray-300 leading-relaxed font-sans">{selectedPreset.summary}</p>
+
+          {/* Product Category */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <Tag size={12} className="text-accent" />
+              Category
+            </span>
+            <span className="text-sm font-semibold text-gray-300 block truncate">
+              {selectedPreset.category || 'N/A'}
+            </span>
+          </div>
+
+          {/* Rating */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <Star size={12} className="text-warning" />
+              Rating
+            </span>
+            <div className="flex items-center gap-1">
+              <span className="text-sm font-mono font-bold text-white">
+                {selectedPreset.rating ? selectedPreset.rating.toFixed(1) : '0.0'}
+              </span>
+              <span className="text-warning text-xs flex gap-0.5 ml-1">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <span key={i} className={i < Math.round(selectedPreset.rating || 0) ? "text-warning" : "text-gray-700"}>★</span>
+                ))}
+              </span>
+            </div>
+          </div>
+
+          {/* Sentiment */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <Info size={12} className="text-primary" />
+              Sentiment
+            </span>
+            <span className={`text-sm font-bold ${
+              selectedPreset.sentiment === 'Positive' ? 'text-success' : selectedPreset.sentiment === 'Negative' ? 'text-danger' : 'text-warning'
+            }`}>
+              {selectedPreset.sentiment || 'N/A'}
+            </span>
+          </div>
+
+          {/* Review Length */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <FileText size={12} className="text-accent" />
+              Review Length
+            </span>
+            <span className="text-sm font-semibold text-white block">
+              {selectedPreset.text ? selectedPreset.text.split(/\s+/).filter(Boolean).length : 0} words
+            </span>
+          </div>
+
+          {/* Writing Style */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <Bot size={12} className="text-accent" />
+              Writing Style
+            </span>
+            <span className="text-sm font-semibold text-accent block">
+              {selectedPreset.writingStyle || 'N/A'}
+            </span>
+          </div>
+
+          {/* Timeline Status */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <Clock size={12} className="text-primary" />
+              Timeline Status
+            </span>
+            <span className={`text-sm font-semibold block ${
+              (selectedPreset.timelineStatus || 'Valid') === 'Invalid' ? 'text-danger' : 'text-success'
+            }`}>
+              {selectedPreset.timelineStatus || 'Valid'}
+            </span>
+          </div>
+
+          {/* Rating Consistency summary */}
+          <div className="p-4 bg-gray-950 border border-gray-850 rounded-2xl space-y-1.5">
+            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
+              <ShieldCheck size={12} className="text-success" />
+              Rating Consistency
+            </span>
+            <span className={`text-sm font-semibold block ${selectedPreset.ratingMismatch ? 'text-danger' : 'text-success'}`}>
+              {selectedPreset.ratingMismatch ? 'Mismatch Detected' : 'Consistent'}
+            </span>
           </div>
         </div>
+
+        {/* Rating Mismatch Alert Banner */}
+        {selectedPreset.ratingMismatch && (
+          <div className="mt-4 p-4 bg-danger/10 border border-danger/25 rounded-2xl flex gap-3">
+            <div className="w-8 h-8 rounded-lg bg-danger/10 border border-danger/20 flex items-center justify-center shrink-0 text-danger">
+              <AlertTriangle size={16} />
+            </div>
+            <div className="space-y-1">
+              <h5 className="text-xs font-bold text-white uppercase tracking-wider">Rating-Review Mismatch Details</h5>
+              <p className="text-xs text-gray-400 leading-relaxed font-sans">
+                {selectedPreset.ratingMismatchText || "The review rating and the textual sentiment are inconsistent. This discrepancy is commonly associated with deceptive or manipulated reviews."}
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Centered Action Section */}
+      <div className="bg-gray-900 border border-gray-800 rounded-3xl p-8 shadow-xl relative overflow-hidden text-center max-w-2xl mx-auto space-y-6">
+        <div className="absolute top-0 left-0 right-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
+        
+        <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-primary to-accent flex items-center justify-center text-white mx-auto shadow-lg shadow-primary/20">
+          <Brain size={32} />
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-xl font-extrabold text-white tracking-tight">Advanced AI Review Detection</h3>
+          <p className="text-sm text-gray-400 max-w-md mx-auto leading-relaxed">
+            Perform a comprehensive AI-powered review analysis with detailed linguistic, behavioral, and fraud diagnostics.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleOpenAiDetection}
+          className="w-full sm:w-auto px-8 py-3.5 bg-gradient-to-r from-primary to-accent hover:from-primary/95 hover:to-accent/95 text-white text-sm font-bold rounded-xl shadow-lg hover:shadow-primary/25 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center justify-center gap-2 mx-auto"
+        >
+          <span>🔍 Open AI Review Detection</span>
+        </button>
       </div>
 
     </div>

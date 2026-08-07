@@ -19,6 +19,7 @@ export default function App() {
   // Login page is the FIRST default screen per requirement
   const [currentPage, setCurrentPage] = useState('login');
   const [user, setUser] = useState(() => ApiService.getStoredUser());
+  const [latestAnalysisResult, setLatestAnalysisResult] = useState(null);
 
   // Mobile sidebar visibility
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -162,6 +163,7 @@ export default function App() {
                     onRefreshReviews={fetchReviews}
                     onNavigate={navigateTo}
                     user={user}
+                    setLatestAnalysisResult={setLatestAnalysisResult}
                   />
                 </RoleGuard>
               )}
@@ -192,12 +194,19 @@ export default function App() {
               )}
               {currentPage === 'ai-detect' && (
                 <RoleGuard pageId="ai-detect" userRole={userRole} onNavigate={navigateTo}>
-                  <AIReviewDetection />
+                  <AIReviewDetection 
+                    latestAnalysisResult={latestAnalysisResult}
+                    setLatestAnalysisResult={setLatestAnalysisResult}
+                  />
                 </RoleGuard>
               )}
               {currentPage === 'explainable' && (
                 <RoleGuard pageId="explainable" userRole={userRole} onNavigate={navigateTo}>
-                  <ExplainableAIPage />
+                  <ExplainableAIPage 
+                    latestAnalysisResult={latestAnalysisResult}
+                    onNavigate={navigateTo}
+                    setLatestAnalysisResult={setLatestAnalysisResult}
+                  />
                 </RoleGuard>
               )}
 

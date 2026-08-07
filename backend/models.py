@@ -149,3 +149,74 @@ class BusinessAnalytics(db.Model):
             'SuspiciousReviews': self.SuspiciousReviews,
             'OverallTrustScore': self.OverallTrustScore
         }
+
+class BusinessBulkUpload(db.Model):
+    __tablename__ = 'BusinessBulkUpload'
+    
+    UploadID = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    BusinessID = db.Column(db.Integer, db.ForeignKey('User.UserID'), nullable=False)
+    FileName = db.Column(db.String(255), nullable=False)
+    UploadDate = db.Column(db.DateTime, default=datetime.utcnow)
+    
+    TotalReviews = db.Column(db.Integer, default=0)
+    GenuineCount = db.Column(db.Integer, default=0)
+    FakeCount = db.Column(db.Integer, default=0)
+    SuspiciousCount = db.Column(db.Integer, default=0)
+    
+    AvgHealthScore = db.Column(db.Float, default=0.0)
+    AvgCompetitorRisk = db.Column(db.Float, default=0.0)
+    AvgSpamRisk = db.Column(db.Float, default=0.0)
+    AvgDuplicateRisk = db.Column(db.Float, default=0.0)
+
+    business = db.relationship('User', backref=db.backref('bulk_uploads', lazy=True))
+
+    def to_dict(self):
+        return {
+            'UploadID': self.UploadID,
+            'BusinessID': self.BusinessID,
+            'FileName': self.FileName,
+            'UploadDate': self.UploadDate.isoformat() if self.UploadDate else None,
+            'TotalReviews': self.TotalReviews,
+            'GenuineCount': self.GenuineCount,
+            'FakeCount': self.FakeCount,
+            'SuspiciousCount': self.SuspiciousCount,
+            'AvgHealthScore': self.AvgHealthScore,
+            'AvgCompetitorRisk': self.AvgCompetitorRisk,
+            'AvgSpamRisk': self.AvgSpamRisk,
+            'AvgDuplicateRisk': self.AvgDuplicateRisk
+        }
+
+class BusinessBulkUploadRow(db.Model):
+    __tablename__ = 'BusinessBulkUploadRow'
+    
+    RowID = db.Column(db.Integer, primary_key=True, autoincrement=True)
+    UploadID = db.Column(db.Integer, db.ForeignKey('BusinessBulkUpload.UploadID'), nullable=False)
+    ReviewText = db.Column(db.Text, nullable=True)
+    Rating = db.Column(db.Float, nullable=True)
+    Category = db.Column(db.String(100), nullable=True)
+    Sentiment = db.Column(db.String(50), nullable=True)
+    Prediction = db.Column(db.String(50), nullable=True)
+    Confidence = db.Column(db.Float, nullable=True)
+    HealthScore = db.Column(db.Float, nullable=True)
+    CompetitorRisk = db.Column(db.Float, nullable=True)
+    SpamRisk = db.Column(db.Float, nullable=True)
+    DuplicateRisk = db.Column(db.Float, nullable=True)
+
+    upload = db.relationship('BusinessBulkUpload', backref=db.backref('rows', lazy=True, cascade="all, delete-orphan"))
+
+    def to_dict(self):
+        return {
+            'RowID': self.RowID,
+            'UploadID': self.UploadID,
+            'ReviewText': self.ReviewText,
+            'Rating': self.Rating,
+            'Category': self.Category,
+            'Sentiment': self.Sentiment,
+            'Prediction': self.Prediction,
+            'Confidence': self.Confidence,
+            'HealthScore': self.HealthScore,
+            'CompetitorRisk': self.CompetitorRisk,
+            'SpamRisk': self.SpamRisk,
+            'DuplicateRisk': self.DuplicateRisk
+        }
+

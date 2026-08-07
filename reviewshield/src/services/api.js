@@ -179,6 +179,32 @@ export const ApiService = {
     return await request(`/analytics/business/${businessId}`);
   },
 
+  async uploadBusinessDataset(file, businessId) {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('business_id', businessId);
+    
+    const token = localStorage.getItem('reviewshield_token');
+    
+    const response = await fetch(`${API_BASE_URL}/business/analyze-upload`, {
+      method: 'POST',
+      headers: {
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: formData
+    });
+    
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(data.error || data.message || `HTTP error! status: ${response.status}`);
+    }
+    return data;
+  },
+
+  async getLatestBusinessUpload() {
+    return await request('/business/latest-upload');
+  },
+
   async getAdminOverview() {
     return await request('/admin/overview');
   },

@@ -38,6 +38,9 @@ import {
   ShieldAlert,
   TrendingUp,
   Eye,
+  Package,
+  Tag,
+  Star,
 } from 'lucide-react';
 import { MockDataService } from '../services/MockDataService';
 import { ApiService } from '../services/api';
@@ -90,11 +93,7 @@ function GaugeChart({ value = 0, color = '#EF4444', label = 'Score', size = 140 
   const valueEnd = polarToCartesian(needleAngle);
 
   const bgArc = `M ${arcStart.x} ${arcStart.y} A ${radius} ${radius} 0 0 1 ${arcEnd.x} ${arcEnd.y}`;
-  const valueArc = `M ${arcStart.x} ${arcStart.y} A ${radius} ${radius} 0 ${clampedValue > 50 ? 1 : 0} 1 ${valueEnd.x} ${valueEnd.y}`;
-
-  const needleLen = radius - 8;
-  const needleX = cx + needleLen * Math.cos(needleAngle);
-  const needleY = cy - needleLen * Math.sin(needleAngle);
+  const valueArc = `M ${arcStart.x} ${arcStart.y} A ${radius} ${radius} 0 0 1 ${valueEnd.x} ${valueEnd.y}`;
 
   return (
     <svg width={size} height={size * 0.68} viewBox={`0 0 ${size} ${size * 0.68}`}>
@@ -103,9 +102,6 @@ function GaugeChart({ value = 0, color = '#EF4444', label = 'Score', size = 140 
         <path d={valueArc} fill="none" stroke={color} strokeWidth="9" strokeLinecap="round"
           style={{ filter: `drop-shadow(0 0 5px ${color}55)` }} />
       )}
-      <line x1={cx} y1={cy} x2={needleX} y2={needleY}
-        stroke="#e5e7eb" strokeWidth="2" strokeLinecap="round" />
-      <circle cx={cx} cy={cy} r="4.5" fill={color} style={{ filter: `drop-shadow(0 0 4px ${color})` }} />
       <text x={cx} y={cy - 12} textAnchor="middle" fill="white"
         fontSize="16" fontWeight="800" fontFamily="Inter,sans-serif">{clampedValue}%</text>
       <text x={cx} y={cy + 4} textAnchor="middle" fill="#9ca3af"
@@ -523,7 +519,7 @@ const DISTRIBUTION_DATA = [
 ];
 
 // ─── Main Page ─────────────────────────────────────────────────────────────────
-export default function AIReviewDetection() {
+export default function AIReviewDetection({ latestAnalysisResult, setLatestAnalysisResult }) {
   const [inputText, setInputText] = useState('');
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -532,6 +528,7 @@ export default function AIReviewDetection() {
   const [charCount, setCharCount] = useState(0);
   const [copied, setCopied] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [metadata, setMetadata] = useState(null);
   const resultRef = useRef(null);
 
   useEffect(() => {
@@ -540,6 +537,73 @@ export default function AIReviewDetection() {
       if (saved) setHistory(JSON.parse(saved));
     } catch { /* ignore */ }
   }, []);
+
+  useEffect(() => {
+    if (latestAnalysisResult && latestAnalysisResult.text) {
+      const textToAnalyze = latestAnalysisResult.text;
+      setInputText(textToAnalyze);
+      setCharCount(textToAnalyze.length);
+      
+      setMetadata({
+        productName: latestAnalysisResult.productName,
+        category: latestAnalysisResult.category,
+        rating: latestAnalysisResult.rating
+      });
+      
+      const triggerPreanalyzed = async () => {
+        setLoading(true);
+        setResult(null);
+        await new Promise(r => setTimeout(r, 600));
+        
+        const ruleResult = runRuleEngine(textToAnalyze);
+        
+        const finalAiScore = latestAnalysisResult.aiScore !== undefined ? latestAnalysisResult.aiScore : ruleResult.aiScore;
+        const finalHumanScore = 100 - finalAiScore;
+        const finalConfidence = latestAnalysisResult.confidence !== undefined ? latestAnalysisResult.confidence : ruleResult.confidence;
+        
+        let finalVerdict = ruleResult.verdict;
+        if (finalAiScore >= 65) {
+          finalVerdict = 'Likely AI Generated';
+        } else if (finalAiScore >= 38) {
+          finalVerdict = 'Possibly AI Generated';
+        } else {
+          finalVerdict = 'Human Written';
+        }
+
+        const analysisResult = {
+          ...ruleResult,
+          aiScore: finalAiScore,
+          humanScore: finalHumanScore,
+          confidence: finalConfidence,
+          verdict: finalVerdict,
+          pieData: [
+            { name: 'AI Score',    value: finalAiScore,    color: '#EF4444' },
+            { name: 'Human Score', value: finalHumanScore, color: '#10B981' },
+          ],
+          apiExplanation: latestAnalysisResult.explanation || null,
+          fromApi: true,
+          text: textToAnalyze
+        };
+        setResult(analysisResult);
+        
+        setHistory(prev => {
+          if (prev.some(h => h.text === textToAnalyze)) return prev;
+          const newHistory = [analysisResult, ...prev].slice(0, 20);
+          try { localStorage.setItem('ai_detect_history', JSON.stringify(newHistory)); } catch {}
+          return newHistory;
+        });
+        
+        setLoading(false);
+        setTimeout(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+      };
+      
+      triggerPreanalyzed();
+      
+      if (setLatestAnalysisResult) {
+        setLatestAnalysisResult(null);
+      }
+    }
+  }, [latestAnalysisResult, setLatestAnalysisResult]);
 
   const saveHistory = (newHistory) => {
     setHistory(newHistory);
@@ -564,13 +628,54 @@ export default function AIReviewDetection() {
     // Optionally enrich with Flask backend explanation (non-blocking)
     let apiExplanation = null;
     let fromApi = false;
+    let finalAiScore = ruleResult.aiScore;
+    let finalHumanScore = ruleResult.humanScore;
+    let finalConfidence = ruleResult.confidence;
+    let finalVerdict = ruleResult.verdict;
+
     try {
       const apiData = await ApiService.scanText(inputText);
       apiExplanation = apiData.explanation || null;
       fromApi = true;
-    } catch { /* backend not available — rule engine result stands */ }
 
-    const analysisResult = { ...ruleResult, apiExplanation, fromApi, text: inputText };
+      // Extract backend values
+      const pred = apiData.prediction || 'Genuine';
+      const conf = apiData.confidenceScore !== undefined ? apiData.confidenceScore : 0.95;
+      
+      // Calculate scores using backend values
+      if (pred.toLowerCase().startsWith('f') || pred.toLowerCase().startsWith('s')) {
+        finalAiScore = Math.round(conf * 100);
+      } else {
+        finalAiScore = Math.round((1 - conf) * 100);
+      }
+      finalHumanScore = 100 - finalAiScore;
+      finalConfidence = Math.round(conf * 100);
+
+      if (finalAiScore >= 65) {
+        finalVerdict = 'Likely AI Generated';
+      } else if (finalAiScore >= 38) {
+        finalVerdict = 'Possibly AI Generated';
+      } else {
+        finalVerdict = 'Human Written';
+      }
+    } catch (err) {
+      console.warn("Backend scan failed, using rule engine fallback:", err);
+    }
+
+    const analysisResult = { 
+      ...ruleResult, 
+      aiScore: finalAiScore,
+      humanScore: finalHumanScore,
+      confidence: finalConfidence,
+      verdict: finalVerdict,
+      pieData: [
+        { name: 'AI Score',    value: finalAiScore,    color: '#EF4444' },
+        { name: 'Human Score', value: finalHumanScore, color: '#10B981' },
+      ],
+      apiExplanation, 
+      fromApi, 
+      text: inputText 
+    };
 
     setResult(analysisResult);
     const newHistory = [analysisResult, ...history].slice(0, 20);
@@ -579,7 +684,7 @@ export default function AIReviewDetection() {
     setTimeout(() => resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
   };
 
-  const handleReset = () => { setInputText(''); setCharCount(0); setResult(null); };
+  const handleReset = () => { setInputText(''); setCharCount(0); setResult(null); setMetadata(null); };
 
   const handleCopy = () => {
     navigator.clipboard.writeText(inputText).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
@@ -612,6 +717,27 @@ export default function AIReviewDetection() {
           </button>
         </div>
       </div>
+
+      {/* If transferred review metadata exists, show it */}
+      {metadata && (
+        <div className="bg-gray-900 border border-gray-800 rounded-2xl p-4 flex flex-wrap gap-6 items-center shadow-md">
+          <div className="flex items-center gap-2">
+            <Package size={14} className="text-accent" />
+            <span className="text-xs font-semibold text-white">Product:</span>
+            <span className="text-xs text-gray-300 font-bold">{metadata.productName || 'N/A'}</span>
+          </div>
+          <div className="flex items-center gap-2 border-l border-gray-800 pl-6">
+            <Tag size={14} className="text-accent" />
+            <span className="text-xs font-semibold text-white">Category:</span>
+            <span className="text-xs text-gray-350">{metadata.category || 'N/A'}</span>
+          </div>
+          <div className="flex items-center gap-2 border-l border-gray-800 pl-6">
+            <Star size={14} className="text-warning" />
+            <span className="text-xs font-semibold text-white">Rating:</span>
+            <span className="text-xs font-bold text-warning">{metadata.rating || 'N/A'}.0 ★</span>
+          </div>
+        </div>
+      )}
 
       {/* Stat cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

@@ -7,10 +7,12 @@ from datetime import datetime
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from config import Config
-from models import db, User, Product, Review, ReviewAnalysis, Report, BusinessAnalytics
+from models import db, User, Product, Review, ReviewAnalysis, Report, BusinessAnalytics, BusinessBulkUpload, BusinessBulkUploadRow
 from auth import hash_password, verify_password, generate_jwt_token, token_required, roles_required
 from review_provider import get_reviews_from_api
 from ml_predictor import predict as ml_predict
+from business_predictor import predict as business_predict
+from rating_predictor import predict as rating_predict
 
 app = Flask(__name__)
 app.config.from_object(Config)
@@ -196,12 +198,12 @@ def analyze_review_text(text, rating=5, category='Electronics',
                          duplicate_score=0.0, promotional_score=0.0,
                          ai_probability=0.0, burst_score=0.0):
     """
-    Wrapper around ml_predictor.predict().
-    Falls back to the heuristic engine if the model files are missing.
-    Returns: (prediction, sentiment, confidence, trust_score, explanation)
+    Wrapper around ml_predictor.predict() and rating_predictor.predict().
+    Merges their predictions and formats rating mismatch results.
     """
+    # ── 1. Run baseline Review Authenticity Model ───────────────────
     try:
-        result = ml_predict(
+        baseline_res = ml_predict(
             review_text=text,
             rating=rating,
             category=category,
@@ -212,39 +214,102 @@ def analyze_review_text(text, rating=5, category='Electronics',
             ai_probability=ai_probability,
             burst_score=burst_score
         )
-        return (
-            result['prediction'],
-            result['sentiment'],
-            result['confidence'],
-            result['trust_score'],
-            result['explanation']
-        )
+        pred = baseline_res['prediction']
+        sent = baseline_res['sentiment']
+        conf = baseline_res['confidence']
+        trust = baseline_res['trust_score']
+        expl = baseline_res['explanation']
     except Exception as e:
-        print(f"[ML] Model unavailable, using heuristic fallback: {e}")
-        # ── Heuristic fallback ──────────────────────────────────────────
+        print(f"[ML] Baseline model unavailable, using heuristic: {e}")
+        # Baseline heuristic fallback
         text_lower = text.lower()
         fake_keywords = ['must buy', 'best product ever', '5 stars unconditionally',
                          'guaranteed fake', 'incentivized', 'paid review', '100% legit no scam']
-        is_fake = any(k in text_lower for k in fake_keywords) or \
-                  (len(text) < 15 and 'best' in text_lower)
+        is_fake = any(k in text_lower for k in fake_keywords) or (len(text) < 15 and 'best' in text_lower)
         if is_fake:
-            prediction   = 'Fake'
-            _sentiment   = 'Positive' if ('best' in text_lower or 'good' in text_lower) else 'Negative'
-            confidence   = round(random.uniform(0.88, 0.99), 2)
-            trust_score  = round(random.uniform(12.0, 38.0), 1)
-            explanation  = 'High structural similarity with known synthetic promotional review campaigns.'
+            pred = 'Fake'
+            sent = 'Positive' if ('best' in text_lower or 'good' in text_lower) else 'Negative'
+            conf = round(random.uniform(0.88, 0.99), 2)
+            trust = round(random.uniform(12.0, 38.0), 1)
+            expl = 'High structural similarity with known synthetic promotional review campaigns.'
         else:
-            prediction   = 'Genuine'
+            pred = 'Genuine'
             if any(w in text_lower for w in ['bad', 'worst', 'poor', 'defective', 'terrible', 'slow']):
-                _sentiment = 'Negative'
+                sent = 'Negative'
             elif any(w in text_lower for w in ['great', 'excellent', 'amazing', 'good', 'fast', 'love']):
-                _sentiment = 'Positive'
+                sent = 'Positive'
             else:
-                _sentiment = 'Neutral'
-            confidence   = round(random.uniform(0.92, 0.98), 2)
-            trust_score  = round(random.uniform(82.0, 98.0), 1)
-            explanation  = 'Natural language syntax and realistic sentiment dispersion.'
-        return prediction, _sentiment, confidence, trust_score, explanation
+                sent = 'Neutral'
+            conf = round(random.uniform(0.92, 0.98), 2)
+            trust = round(random.uniform(82.0, 98.0), 1)
+            expl = 'Natural language syntax and realistic sentiment dispersion.'
+
+    # ── 2. Run Rating Mismatch Model ──────────────────────────────────
+    mismatch_detected = False
+    rating_pred = 'Genuine'
+    try:
+        rating_res = rating_predict(
+            review_text=text,
+            rating=rating,
+            category=category,
+            timeline_status=timeline_status,
+            sentiment=sent,
+            duplicate_score=duplicate_score,
+            promotional_score=promotional_score,
+            ai_probability=ai_probability,
+            burst_score=burst_score
+        )
+        rating_pred = rating_res['prediction']
+    except Exception as e:
+        print(f"[RatingML] Rating Mismatch model unavailable: {e}")
+        rating_pred = 'Genuine'
+
+    # Heuristic override for obvious rating mismatch in Checker
+    # (Since anomaly scores default to 0.0 in Checker, we override if there is an obvious mismatch)
+    if (rating <= 2.0 and sent == 'Positive') or (rating >= 4.0 and sent == 'Negative'):
+        rating_pred = 'Fake'
+
+    # ── 3. Merge predictions ──────────────────────────────────────────
+    final_pred = pred
+    
+    if pred.lower() == 'fake':
+        final_pred = 'Fake'
+    elif pred.lower() == 'genuine' and rating_pred.lower() == 'fake':
+        final_pred = 'Suspicious'
+        mismatch_detected = True
+    elif pred.lower() == 'suspicious' and rating_pred.lower() == 'fake':
+        final_pred = 'Fake'
+        mismatch_detected = True
+    elif pred.lower() == 'genuine' and rating_pred.lower() == 'genuine':
+        final_pred = 'Genuine'
+    else:
+        # Fallback merging: if either is Suspicious, return Suspicious
+        if pred.lower() == 'suspicious' or rating_pred.lower() == 'suspicious':
+            final_pred = 'Suspicious'
+            if rating_pred.lower() == 'suspicious':
+                mismatch_detected = True
+
+    # ── 4. Formulate explanation text and adjust scores ────────────────
+    mismatch_text = ""
+    if mismatch_detected:
+        if rating <= 2 and sent == 'Positive':
+            mismatch_text = "The review text expresses a positive opinion while the user gave a very low rating. This inconsistency is commonly associated with deceptive or manipulated reviews."
+        elif rating >= 4 and sent == 'Negative':
+            mismatch_text = "The review text expresses a negative opinion while the user gave a high rating. This inconsistency is commonly associated with deceptive or manipulated reviews."
+        else:
+            mismatch_text = "There is an inconsistency between the review rating and the textual sentiment, commonly associated with deceptive or manipulated reviews."
+        
+        final_expl = f"[MISMATCH_DETECTED|{mismatch_text}] {expl}"
+        
+        # Lower trust score based on merged predictions
+        if final_pred == 'Fake':
+            trust = min(trust, 35.0)
+        elif final_pred == 'Suspicious':
+            trust = min(trust, 65.0)
+    else:
+        final_expl = f"[MISMATCH_CLEAN] {expl}"
+
+    return final_pred, sent, conf, trust, final_expl
 
 def recalculate_business_analytics(business_id):
     products = Product.query.filter_by(BusinessID=business_id).all()
@@ -326,7 +391,7 @@ def create_review():
     db.session.commit()
 
     # Trigger AI Analysis & create ReviewAnalysis record automatically
-    pred, sent, conf, trust, expl = analyze_review_text(review_text)
+    pred, sent, conf, trust, expl = analyze_review_text(review_text, rating=rating)
     analysis = ReviewAnalysis(
         ReviewID=new_review.ReviewID,
         Prediction=pred,
@@ -907,6 +972,281 @@ def product_analyzer():
         'mode': 'live'
     }), 200
 
+
+# ======================= BUSINESS BULK UPLOAD =======================
+
+@app.route('/api/business/analyze-upload', methods=['POST'])
+@token_required
+def analyze_business_upload(current_user):
+    if current_user.Role not in ['business-admin', 'system-admin']:
+        return jsonify({'error': 'Unauthorized'}), 403
+
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file part'}), 400
+        
+    file = request.files['file']
+    if file.filename == '':
+        return jsonify({'error': 'No selected file'}), 400
+        
+    if not (file.filename.endswith('.csv') or file.filename.endswith('.xlsx')):
+        return jsonify({'error': 'Only CSV or Excel files are allowed'}), 400
+
+    business_id = current_user.UserID
+
+    try:
+        import pandas as pd
+        if file.filename.endswith('.csv'):
+            df = pd.read_csv(file)
+        else:
+            df = pd.read_excel(file)
+            
+        # Initialize aggregates
+        total_reviews = len(df)
+        genuine_count = 0
+        fake_count = 0
+        suspicious_count = 0
+        
+        sum_health = 0.0
+        sum_competitor = 0.0
+        sum_spam = 0.0
+        sum_duplicate = 0.0
+        
+        sentiment_counts = {'Positive': 0, 'Negative': 0, 'Neutral': 0}
+        category_counts = {}
+        flagged_reviews = []
+
+        # Save upload session
+        upload_session = BusinessBulkUpload(
+            BusinessID=business_id,
+            FileName=file.filename,
+            TotalReviews=total_reviews
+        )
+        db.session.add(upload_session)
+        db.session.commit()
+
+        for index, row in df.iterrows():
+            review_text = str(row.get('ReviewText', ''))
+            if not review_text.strip():
+                continue
+                
+            rating = float(row.get('Rating', 5.0))
+            category = str(row.get('Category', 'Electronics'))
+            timeline = str(row.get('TimelineStatus', 'Valid'))
+            sentiment = str(row.get('Sentiment', 'Positive')) if 'Sentiment' in row and not pd.isna(row['Sentiment']) else None
+            verified = str(row.get('VerifiedPurchase', 'Yes'))
+            source = str(row.get('ReviewSource', 'Organic'))
+            campaign_flag = str(row.get('CampaignFlag', '0'))
+            
+            dup_score = float(row.get('DuplicateScore', 0.0))
+            promo_score = float(row.get('PromotionalScore', 0.0))
+            ai_prob = float(row.get('AIProbability', 0.0))
+            burst_score = float(row.get('BurstScore', 0.0))
+            rev_length = float(row.get('ReviewLength', len(review_text)))
+            sim_score = float(row.get('SimilarityScore', 0.0))
+            acc_age = float(row.get('AccountAgeDays', 365.0))
+            revs_user = float(row.get('ReviewsByUser', 1.0))
+            
+            res = business_predict(
+                review_text=review_text,
+                rating=rating,
+                category=category,
+                timeline_status=timeline,
+                sentiment=sentiment,
+                verified_purchase=verified,
+                review_source=source,
+                campaign_flag=campaign_flag,
+                duplicate_score=dup_score,
+                promotional_score=promo_score,
+                ai_probability=ai_prob,
+                burst_score=burst_score,
+                review_length=rev_length,
+                similarity_score=sim_score,
+                account_age_days=acc_age,
+                reviews_by_user=revs_user
+            )
+            
+            pred_label = res['prediction']
+            conf = res['confidence']
+            insights = res['business_insights']
+            explainability = res.get('explainability', {})
+            
+            if pred_label == 'Genuine':
+                genuine_count += 1
+            elif pred_label == 'Fake':
+                fake_count += 1
+            else:
+                suspicious_count += 1
+                
+            if pred_label in ['Fake', 'Suspicious']:
+                flagged_reviews.append({
+                    'text': review_text,
+                    'prediction': pred_label,
+                    'confidence': conf,
+                    'explainability': explainability
+                })
+                
+            sum_health += insights['business_health_score']
+            sum_competitor += insights['competitor_attack_risk']
+            sum_spam += insights['spam_campaign_risk']
+            sum_duplicate += insights['duplicate_cluster_risk']
+            
+            final_sent = res.get('sentiment') or sentiment or 'Neutral'
+            if final_sent in sentiment_counts:
+                sentiment_counts[final_sent] += 1
+            else:
+                sentiment_counts[final_sent] = 1
+                
+            category_counts[category] = category_counts.get(category, 0) + 1
+            
+            new_row = BusinessBulkUploadRow(
+                UploadID=upload_session.UploadID,
+                ReviewText=review_text,
+                Rating=rating,
+                Category=category,
+                Sentiment=final_sent,
+                Prediction=pred_label,
+                Confidence=conf,
+                HealthScore=insights['business_health_score'],
+                CompetitorRisk=insights['competitor_attack_risk'],
+                SpamRisk=insights['spam_campaign_risk'],
+                DuplicateRisk=insights['duplicate_cluster_risk']
+            )
+            db.session.add(new_row)
+            
+        upload_session.GenuineCount = genuine_count
+        upload_session.FakeCount = fake_count
+        upload_session.SuspiciousCount = suspicious_count
+        
+        valid_reviews = genuine_count + fake_count + suspicious_count
+        if valid_reviews > 0:
+            upload_session.AvgHealthScore = sum_health / valid_reviews
+            upload_session.AvgCompetitorRisk = sum_competitor / valid_reviews
+            upload_session.AvgSpamRisk = sum_spam / valid_reviews
+            upload_session.AvgDuplicateRisk = sum_duplicate / valid_reviews
+            
+        db.session.commit()
+        
+        return jsonify({
+            'upload_id': upload_session.UploadID,
+            'total_reviews': total_reviews,
+            'processed': valid_reviews,
+            'genuine': genuine_count,
+            'fake': fake_count,
+            'suspicious': suspicious_count,
+            'businessHealthScore': round(upload_session.AvgHealthScore, 1),
+            'competitorAttackRisk': round(upload_session.AvgCompetitorRisk, 1),
+            'spamCampaignRisk': round(upload_session.AvgSpamRisk, 1),
+            'duplicateReviewClusters': round(upload_session.AvgDuplicateRisk, 1),
+            'sentimentDistribution': sentiment_counts,
+            'categoryAnalysis': category_counts,
+            'flagged_reviews': flagged_reviews,
+            'message': 'Upload analyzed successfully'
+        }), 200
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/business/latest-upload', methods=['GET'])
+@token_required
+def get_latest_business_upload(current_user):
+    if current_user.Role not in ['business-admin', 'system-admin']:
+        return jsonify({'error': 'Unauthorized'}), 403
+
+    business_id = current_user.UserID
+
+    try:
+        latest_upload = BusinessBulkUpload.query.filter_by(BusinessID=business_id)\
+            .order_by(BusinessBulkUpload.UploadDate.desc())\
+            .first()
+
+        if not latest_upload:
+            return jsonify({'message': 'No uploads found', 'upload_id': None}), 200
+
+        rows = BusinessBulkUploadRow.query.filter_by(UploadID=latest_upload.UploadID).all()
+
+        flagged_reviews = []
+        all_reviews = []
+        sentiment_counts = {'Positive': 0, 'Negative': 0, 'Neutral': 0}
+        category_counts = {}
+
+        from business_predictor import _model, _encoders, _load
+        _load()
+        importances = {}
+        if _model and hasattr(_model, 'feature_importances_'):
+            global_imp = _model.feature_importances_
+            text_cols = 500
+            importances['Text Content'] = round(float(np.sum(global_imp[:text_cols])), 4)
+            feature_names = [
+                'Rating', 'Duplicate Score', 'Similarity Score', 'Burst Score',
+                'Timeline Status', 'Sentiment', 'Campaign Flag'
+            ]
+            for i, name in enumerate(feature_names):
+                if text_cols + i < len(global_imp):
+                    importances[name] = round(float(global_imp[text_cols + i]), 4)
+
+        for row in rows:
+            raw_feats = {
+                'Rating': row.Rating,
+                'Duplicate Score': round(row.DuplicateRisk / 100.0, 4) if row.DuplicateRisk else 0.0,
+                'Similarity Score': round(row.DuplicateRisk / 100.0, 4) if row.DuplicateRisk else 0.0,
+                'Burst Score': round(row.CompetitorRisk / 100.0, 4) if row.CompetitorRisk else 0.0,
+                'Timeline Status': 'Valid',
+                'Sentiment': row.Sentiment or 'Neutral',
+                'Campaign Flag': '1' if (row.SpamRisk and row.SpamRisk > 50) else '0'
+            }
+
+            explainability = {
+                'raw_features': raw_feats,
+                'feature_importances': importances
+            }
+
+            rev_data = {
+                'text': row.ReviewText,
+                'rating': row.Rating,
+                'category': row.Category or 'Electronics',
+                'prediction': row.Prediction,
+                'confidence': row.Confidence,
+                'explainability': explainability,
+                'health_score': row.HealthScore,
+                'competitor_risk': row.CompetitorRisk,
+                'spam_risk': row.SpamRisk,
+                'duplicate_risk': row.DuplicateRisk,
+                'sentiment': row.Sentiment or 'Neutral'
+            }
+
+            all_reviews.append(rev_data)
+
+            if row.Prediction in ['Fake', 'Suspicious']:
+                flagged_reviews.append(rev_data)
+
+            sent = row.Sentiment or 'Neutral'
+            sentiment_counts[sent] = sentiment_counts.get(sent, 0) + 1
+            
+            cat = row.Category or 'Electronics'
+            category_counts[cat] = category_counts.get(cat, 0) + 1
+
+        return jsonify({
+            'upload_id': latest_upload.UploadID,
+            'fileName': latest_upload.FileName,
+            'uploadDate': latest_upload.UploadDate.isoformat() if latest_upload.UploadDate else None,
+            'total_reviews': latest_upload.TotalReviews,
+            'processed': len(rows),
+            'genuine': latest_upload.GenuineCount,
+            'fake': latest_upload.FakeCount,
+            'suspicious': latest_upload.SuspiciousCount,
+            'businessHealthScore': round(latest_upload.AvgHealthScore, 1),
+            'competitorAttackRisk': round(latest_upload.AvgCompetitorRisk, 1),
+            'spamCampaignRisk': round(latest_upload.AvgSpamRisk, 1),
+            'duplicateReviewClusters': round(latest_upload.AvgDuplicateRisk, 1),
+            'sentimentDistribution': sentiment_counts,
+            'categoryAnalysis': category_counts,
+            'flagged_reviews': flagged_reviews,
+            'all_reviews': all_reviews,
+            'message': 'Latest upload loaded successfully'
+        }), 200
+
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
     with app.app_context():
