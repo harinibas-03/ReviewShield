@@ -491,6 +491,105 @@ def delete_report(report_id):
     db.session.commit()
     return jsonify({'message': 'Report deleted successfully'}), 200
 
+@app.route('/api/reports/<int:report_id>/details', methods=['GET'])
+def get_report_details(report_id):
+    report = Report.query.get(report_id)
+    if not report:
+        return jsonify({'error': 'Review details unavailable'}), 404
+        
+    review = report.review
+    if not review:
+        return jsonify({'error': 'Review details unavailable'}), 404
+        
+    analysis = review.analyses[0] if review.analyses else None
+    product = review.product
+    
+    # Calculate Risk Level
+    prediction = analysis.Prediction if analysis else 'Genuine'
+    if prediction == 'Fake':
+        risk_level = 'High'
+    elif prediction == 'Suspicious':
+        risk_level = 'Medium'
+    else:
+        risk_level = 'Low'
+        
+    details = {
+        'ReportID': report.ReportID,
+        'ReviewID': review.ReviewID,
+        'ReviewText': review.ReviewText,
+        'ProductName': product.ProductName if product else 'General Product',
+        'Category': product.Category if product else 'General',
+        'Rating': review.Rating,
+        'Sentiment': analysis.Sentiment if analysis else 'Neutral',
+        'Verdict': prediction,
+        'ConfidenceScore': analysis.ConfidenceScore if analysis else 0.95,
+        'TrustScore': analysis.TrustScore if analysis else 85.0,
+        'RiskLevel': risk_level,
+        'ReportReason': report.Reason,
+        'ReportStatus': report.Status
+    }
+    return jsonify(details), 200
+
+@app.route('/api/reviews/<int:review_id>', methods=['GET'])
+def get_review_details(review_id):
+    review = Review.query.get(review_id)
+    if not review:
+        return jsonify({'error': 'Review details unavailable'}), 404
+        
+    analysis = review.analyses[0] if review.analyses else None
+    product = review.product
+    
+    # Check for optional report_id query parameter
+    report_id = request.args.get('report_id', type=int)
+    report = None
+    if report_id:
+        report = Report.query.get(report_id)
+        if report and report.ReviewID != review_id:
+            report = None
+    if not report:
+        report = Report.query.filter_by(ReviewID=review_id).first()
+        
+    # Calculate Risk Level
+    prediction = analysis.Prediction if analysis else 'Genuine'
+    if prediction == 'Fake':
+        risk_level = 'High'
+    elif prediction == 'Suspicious':
+        risk_level = 'Medium'
+    else:
+        risk_level = 'Low'
+        
+    # Parse rating consistency / mismatch
+    explanation = analysis.Explanation if (analysis and analysis.Explanation) else ""
+    rating_mismatch = False
+    mismatch_text = "Rating is consistent with review sentiment"
+    if explanation.startswith("[MISMATCH_DETECTED|"):
+        rating_mismatch = True
+        end_idx = explanation.find("]")
+        if end_idx != -1:
+            mismatch_text = explanation[len("[MISMATCH_DETECTED|"):end_idx]
+    elif explanation.startswith("[MISMATCH_CLEAN]"):
+        rating_mismatch = False
+        mismatch_text = "Rating is consistent with review sentiment"
+        
+    details = {
+        'ReviewID': review.ReviewID,
+        'ProductName': product.ProductName if product else 'General Product',
+        'Category': product.Category if product else 'General',
+        'Rating': review.Rating,
+        'ReviewText': review.ReviewText,
+        'Verdict': prediction,
+        'ConfidenceScore': analysis.ConfidenceScore if analysis else 0.95,
+        'TrustScore': analysis.TrustScore if analysis else 85.0,
+        'RiskLevel': risk_level,
+        'Sentiment': analysis.Sentiment if analysis else 'Neutral',
+        'RatingMismatch': rating_mismatch,
+        'MismatchText': mismatch_text,
+        'ReportReason': report.Reason if report else 'No report reasons recorded',
+        'ReportedBy': (report.reporter.FullName if (report and report.reporter) else f'User #{report.ReportedBy}') if report else 'System Log',
+        'ReportStatus': report.Status if report else 'N/A'
+    }
+    return jsonify(details), 200
+
 
 # ======================= BUSINESS ANALYTICS ROUTES =======================
 

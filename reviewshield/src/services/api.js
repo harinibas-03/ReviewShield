@@ -154,6 +154,15 @@ export const ApiService = {
     return await request('/reports');
   },
 
+  async getReportDetails(reportId) {
+    return await request(`/reports/${reportId}/details`);
+  },
+
+  async getReviewDetails(reviewId, reportId = null) {
+    const query = reportId ? `?report_id=${reportId}` : '';
+    return await request(`/reviews/${reviewId}${query}`);
+  },
+
   async createReport(reportData) {
     return await request('/reports', {
       method: 'POST',
